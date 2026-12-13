@@ -37,6 +37,7 @@ char g_lines[kLines][52];
 int g_line_head;
 volatile bool g_console_dirty;
 char g_status[52] = "re4dc 3DS";
+char g_last[52];   // the newest log line, shown on the bottom screen by the watchdog (a photo of a freeze shows it)
 volatile bool g_quit;
 volatile bool g_boot_flush = false;   // true: every line reaches the SD card at once (each SD write costs milliseconds on the console)
 volatile bool g_fatal;
@@ -59,6 +60,7 @@ void log_line(const char* s) {
         if (n || nl) {
             char* L = g_lines[g_line_head];
             snprintf(L, sizeof g_lines[0], "%.*s", int(n < 50 ? n : 50), p);
+            if (n) memcpy(g_last, L, sizeof g_last);
             g_line_head = (g_line_head + 1) % kLines;
         }
         p += n + (nl ? 1 : 0);
@@ -164,10 +166,13 @@ void watchdog_thread(void*) {
             static unsigned tick;
             if (g_console_dev && g_console_dev->write_r && (++tick & 3) == 0) {
                 char b[64];
-                const int n = snprintf(b, sizeof b, "\x1b[30;1Ht%u f%u rs%d/%d au%x lf%u r%u/%u w%u/%u  ", unsigned(k3ds_us() / 1000000ULL),
-                                       unsigned(k3ds_frame_count()), int(k3ds_render_stage), int(k3ds_render_detail), k3ds_audio_stage,
-                                       unsigned(linearSpaceFree() >> 10), sdrm, sdrn, sdwm, sdwn);
+                const int n = snprintf(b, sizeof b, "\x1b[30;1Ht%u f%u r%d/%d l%u h%u r%u/%u w%u/%u ", unsigned(k3ds_us() / 1000000ULL),
+                                       unsigned(k3ds_frame_count()), int(k3ds_render_stage), int(k3ds_render_detail),
+                                       unsigned(linearSpaceFree() >> 10), unsigned((re4dc_3ds_mem_top - uintptr_t(sbrk(0))) >> 10), sdrm, sdrn, sdwm, sdwn);
                 g_console_dev->write_r(_REENT, nullptr, b, size_t(n < 63 ? n : 63));
+                char b2[64];
+                const int n2 = snprintf(b2, sizeof b2, "\x1b[29;1H%-39.39s", g_last);
+                g_console_dev->write_r(_REENT, nullptr, b2, size_t(n2 < 63 ? n2 : 63));
                 gfxFlushBuffers();
             }
         }
