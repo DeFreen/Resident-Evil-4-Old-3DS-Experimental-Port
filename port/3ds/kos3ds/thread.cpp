@@ -53,6 +53,8 @@ void wait_gate(kthread_t* k);
 // CPU exceptions (data / prefetch abort, undefined instruction): log the registers, then park the thread. The
 // emulator otherwise stops the whole system silently on a guest fault.
 extern "C" void k3ds_log_flush(void);
+extern "C" void k3ds_con_fault(unsigned pc, unsigned lr, unsigned far, int type);
+extern "C" void k3ds_install_exc(void);
 alignas(8) uint8_t g_exc_stack[0x4000];
 volatile int g_exc_busy;
 void exc_handler(ERRF_ExceptionInfo* e, CpuRegisters* r) {
@@ -71,10 +73,13 @@ void exc_handler(ERRF_ExceptionInfo* e, CpuRegisters* r) {
                       (unsigned long)sp[i], (unsigned long)sp[i + 1], (unsigned long)sp[i + 2], (unsigned long)sp[i + 3],
                       (unsigned long)sp[i + 4], (unsigned long)sp[i + 5], (unsigned long)sp[i + 6], (unsigned long)sp[i + 7]);
     k3ds_log_flush();
+    k3ds_con_fault(unsigned(r->pc), unsigned(r->lr), unsigned(e->far), int(e->type));
     for (;;) svcSleepThread(1000000000LL);
 }
-// Not installed: Azahar never delivers guest faults to it, and on the console Luma's crash screen says more.
-[[maybe_unused]] void install_exc() { threadOnException(exc_handler, g_exc_stack + sizeof g_exc_stack, WRITE_DATA_TO_HANDLER_STACK); }
+// Installed on every thread (v80): the console froze with no Luma crash screen; a fault now shows on the bottom screen.
+void install_exc() { threadOnException(exc_handler, g_exc_stack + sizeof g_exc_stack, WRITE_DATA_TO_HANDLER_STACK); }
+
+extern "C" void k3ds_install_exc(void) { install_exc(); }
 
 // VFP "RunFast": flush denormals to zero, default NaN. Without it the ARM11 hands every denormal / NaN operation
 // to the kernel's software support code (thousands of cycles each); the game's maths, written for the SH-4 (which
@@ -88,6 +93,7 @@ void k3ds_runfast(void) {
 }
 void entry(void* arg) {
     k3ds_runfast();
+    install_exc();
     Slot* s = static_cast<Slot*>(arg);
     t_self = &s->k;
     {   // stack canary 2 KiB above the bottom of this thread's stack (checked from the vblank thread)

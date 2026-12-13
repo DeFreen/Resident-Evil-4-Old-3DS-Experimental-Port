@@ -24,7 +24,7 @@ extern "C" void __real_re4dc_log(const char* fmt, ...);
 // The game runs on the main thread: give it the stack a KOS main thread has room for.
 extern "C" { u32 __stacksize__ = 1024 * 1024; }
 
-extern "C" { uintptr_t re4dc_3ds_mem_top; }
+extern "C" { uintptr_t re4dc_3ds_mem_top; void k3ds_install_exc(void); }
 
 namespace {
 SdFile* g_logf;
@@ -71,6 +71,10 @@ void log_line(const char* s) {
 }
 
 extern "C" void k3ds_sd_stats(unsigned*, unsigned*, unsigned*, unsigned*);
+volatile unsigned g_fault[4]; volatile bool g_faulted;   // drawn by the watchdog (row 28)
+extern "C" void k3ds_con_fault(unsigned pc, unsigned lr, unsigned far, int type) {
+    g_fault[0] = pc; g_fault[1] = lr; g_fault[2] = far; g_fault[3] = unsigned(type); g_faulted = true;
+}
 void flush_log() {
     LightLock_Lock(&g_log_lock);
     if (g_logf && g_log_fill) { sd_write_at(g_logf, g_log_pos, g_log_buf, g_log_fill); g_log_pos += g_log_fill; g_log_fill = 0; }
@@ -170,6 +174,11 @@ void watchdog_thread(void*) {
                                        unsigned(k3ds_frame_count()), int(k3ds_render_stage), int(k3ds_render_detail),
                                        unsigned(linearSpaceFree() >> 10), unsigned((re4dc_3ds_mem_top - uintptr_t(sbrk(0))) >> 10), sdrm, sdrn, sdwm, sdwn);
                 g_console_dev->write_r(_REENT, nullptr, b, size_t(n < 63 ? n : 63));
+                if (g_faulted) {
+                    char b3[64];
+                    const int n3 = snprintf(b3, sizeof b3, "\x1b[28;1HFALHA t%u pc%08x lr%08x a%08x", g_fault[3], g_fault[0], g_fault[1], g_fault[2]);
+                    g_console_dev->write_r(_REENT, nullptr, b3, size_t(n3 < 63 ? n3 : 63));
+                }
                 char b2[64];
                 const int n2 = snprintf(b2, sizeof b2, "\x1b[29;1H%-39.39s", g_last);
                 g_console_dev->write_r(_REENT, nullptr, b2, size_t(n2 < 63 ? n2 : 63));
@@ -396,6 +405,7 @@ int main(int, char**) {
         if (!pr) pr = threadCreate(presenter_thread, nullptr, 64 * 1024, 0x2f, 0, true);
     }
     svcSetThreadPriority(CUR_THREAD_HANDLE, 0x30);
+    k3ds_install_exc();
     re4dc_3ds_status("re4dc 3DS: jogo rodando");
     const int rv = re4dc_game_main();
     re4dc_3ds_printf("game main returned %d\n", rv);
