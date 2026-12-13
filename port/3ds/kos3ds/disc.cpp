@@ -223,7 +223,7 @@ extern "C" void k3ds_io_stats(uint32_t* reads, uint32_t* bytes, uint32_t* us) {
 // start), least recently used out. The room start reads the texture pack and resident.bin in small pieces, hundreds
 // of times every few seconds, much of it again and again; every SD read costs tens of milliseconds on the console.
 // A miss that continues the previous request (sequential) fetches 8 blocks in one SD read.
-constexpr uint32_t kBlock = 32, kBlocks = 64, kRun = 8;
+constexpr uint32_t kBlock = 32, kBlocks = 24, kRun = 8;
 struct Block { uint32_t lba; uint32_t used; uint8_t* data; };
 Block g_blk[kBlocks];
 uint32_t g_tick;

@@ -161,8 +161,9 @@ void watchdog_thread(void*) {
             static unsigned tick;
             if (g_console_dev && g_console_dev->write_r && (++tick & 3) == 0) {
                 char b[64];
-                const int n = snprintf(b, sizeof b, "\x1b[30;1Ht%u f%u rs%d/%d au%x      ", unsigned(k3ds_us() / 1000000ULL),
-                                       unsigned(k3ds_frame_count()), int(k3ds_render_stage), int(k3ds_render_detail), k3ds_audio_stage);
+                const int n = snprintf(b, sizeof b, "\x1b[30;1Ht%u f%u rs%d/%d au%x lf%u   ", unsigned(k3ds_us() / 1000000ULL),
+                                       unsigned(k3ds_frame_count()), int(k3ds_render_stage), int(k3ds_render_detail), k3ds_audio_stage,
+                                       unsigned(linearSpaceFree() >> 10));
                 g_console_dev->write_r(_REENT, nullptr, b, size_t(n < 63 ? n : 63));
                 gfxFlushBuffers();
             }
@@ -175,9 +176,10 @@ void watchdog_thread(void*) {
             k3ds_io_stats(&reads, &bytes, &io_us);
             k3ds_perf_take(&wait_us, &render_us);
             if (wf) {
-                int n = snprintf(wbuf, sizeof wbuf, "t=%.1f s fps=%.1f render_ms=%.1f io %u reads %u ms render_stage=%d/%d\n",
+                int n = snprintf(wbuf, sizeof wbuf, "t=%.1f s fps=%.1f render_ms=%.1f io %u reads %u ms render_stage=%d/%d linear_free=%u KiB heap_free=%u KiB\n",
                                  double(now) / 1e6, frames / secs, frames ? render_us / 1000.0 / frames : 0.0, reads,
-                                 io_us / 1000, int(k3ds_render_stage), int(k3ds_render_detail));
+                                 io_us / 1000, int(k3ds_render_stage), int(k3ds_render_detail), unsigned(linearSpaceFree() >> 10),
+                                 unsigned(mallinfo().fordblks >> 10));
                 n += k3ds_thread_table(wbuf + n, int(sizeof wbuf) - n);
                 n += k3ds_io_files(wbuf + n, int(sizeof wbuf) - n);
                 for (int r = 0; r < 12 && n < int(sizeof wbuf) - 80; ++r) {   // the main thread's top samples
