@@ -1150,6 +1150,10 @@ u32 SndCall(u16 blk, u16 no, Vec* pos, int id, int vol, cUnit* obj)
     if (sit->srd_type == 1) {
         c->ovr_flag &= 0x860;
     }
+#if defined(__arm__)
+    // v79 diagnostic (3DS): the console freezes right after "BGM0 seq 0 play"; skip music requests to confirm.
+    if (blk == 3 || blk == 4) return 0;
+#endif
     snd_id = Snd_iss_req_para(blk, no, 0);
 
     if (blk == 3 || blk == 4) {
