@@ -68,6 +68,7 @@ void log_line(const char* s) {
     LightLock_Unlock(&g_log_lock);
 }
 
+extern "C" void k3ds_sd_stats(unsigned*, unsigned*, unsigned*, unsigned*);
 void flush_log() {
     LightLock_Lock(&g_log_lock);
     if (g_logf && g_log_fill) { sd_write_at(g_logf, g_log_pos, g_log_buf, g_log_fill); g_log_pos += g_log_fill; g_log_fill = 0; }
@@ -157,13 +158,15 @@ void watchdog_thread(void*) {
             if (at < 0) { at = low; samples[at] = { fn, site, 0 }; }
             ++samples[at].n;
         }
+        unsigned sdrm = 0, sdwm = 0, sdrn = 0, sdwn = 0;
+        k3ds_sd_stats(&sdrm, &sdwm, &sdrn, &sdwn);
         {   // a live status line on the bottom screen (row 30): a frozen console keeps the last one for a photo
             static unsigned tick;
             if (g_console_dev && g_console_dev->write_r && (++tick & 3) == 0) {
                 char b[64];
-                const int n = snprintf(b, sizeof b, "\x1b[30;1Ht%u f%u rs%d/%d au%x lf%u   ", unsigned(k3ds_us() / 1000000ULL),
+                const int n = snprintf(b, sizeof b, "\x1b[30;1Ht%u f%u rs%d/%d au%x lf%u r%u/%u w%u/%u  ", unsigned(k3ds_us() / 1000000ULL),
                                        unsigned(k3ds_frame_count()), int(k3ds_render_stage), int(k3ds_render_detail), k3ds_audio_stage,
-                                       unsigned(linearSpaceFree() >> 10));
+                                       unsigned(linearSpaceFree() >> 10), sdrm, sdrn, sdwm, sdwn);
                 g_console_dev->write_r(_REENT, nullptr, b, size_t(n < 63 ? n : 63));
                 gfxFlushBuffers();
             }

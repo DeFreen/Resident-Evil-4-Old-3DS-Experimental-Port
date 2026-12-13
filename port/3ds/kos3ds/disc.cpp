@@ -237,6 +237,7 @@ Block* victim() {
     return v;
 }
 int k3ds_disc_read(uint32_t lba, uint32_t count, void* dst) {
+    return disc_read_direct(lba, count, dst);   // v75: block cache off (it arrived with v69, when the village stopped loading)
     if (count >= kAhead / 2) return disc_read_direct(lba, count, dst);
     // Readers run above the game tasks until done (no time slicing between equal priorities on the 3DS).
     s32 prio = 0x30;

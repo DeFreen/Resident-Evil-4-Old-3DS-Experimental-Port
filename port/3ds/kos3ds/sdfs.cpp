@@ -42,14 +42,37 @@ void sd_close(SdFile* f) {
     FSFILE_Close(f->h);
     free(f);
 }
+// SD timing for the diagnostics: the longest finished read/write since the last query, and how long the call
+// that is still running has been going (0 when idle).
+static volatile uint32_t g_rd_max_ms, g_wr_max_ms;
+static volatile uint64_t g_rd_start_us, g_wr_start_us;
+extern "C" uint64_t k3ds_us(void);
+extern "C" void k3ds_sd_stats(unsigned* rd_max, unsigned* wr_max, unsigned* rd_now, unsigned* wr_now) {
+    const uint64_t t = k3ds_us(), a = g_rd_start_us, b = g_wr_start_us;
+    *rd_max = g_rd_max_ms; *wr_max = g_wr_max_ms;
+    *rd_now = a ? unsigned((t - a) / 1000) : 0; *wr_now = b ? unsigned((t - b) / 1000) : 0;
+    g_rd_max_ms = g_wr_max_ms = 0;
+}
 long sd_read_at(SdFile* f, uint64_t off, void* dst, size_t n) {
     u32 got = 0;
-    if (!f || R_FAILED(FSFILE_Read(f->h, &got, off, dst, u32(n)))) return -1;
+    const uint64_t t0 = k3ds_us();
+    g_rd_start_us = t0;
+    const bool bad = !f || R_FAILED(FSFILE_Read(f->h, &got, off, dst, u32(n)));
+    g_rd_start_us = 0;
+    const uint32_t ms = uint32_t((k3ds_us() - t0) / 1000);
+    if (ms > g_rd_max_ms) g_rd_max_ms = ms;
+    if (bad) return -1;
     return long(got);
 }
 long sd_write_at(SdFile* f, uint64_t off, const void* src, size_t n) {
     u32 put = 0;
-    if (!f || R_FAILED(FSFILE_Write(f->h, &put, off, src, u32(n), 0))) return -1;
+    const uint64_t t0 = k3ds_us();
+    g_wr_start_us = t0;
+    const bool bad = !f || R_FAILED(FSFILE_Write(f->h, &put, off, src, u32(n), 0));
+    g_wr_start_us = 0;
+    const uint32_t ms = uint32_t((k3ds_us() - t0) / 1000);
+    if (ms > g_wr_max_ms) g_wr_max_ms = ms;
+    if (bad) return -1;
     return long(put);
 }
 // Grows a file to `bytes` up front: appends inside it then never allocate clusters or rewrite the FAT, which on the
