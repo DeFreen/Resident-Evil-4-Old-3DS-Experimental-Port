@@ -44,6 +44,7 @@ struct Voice {
     int16_t last;
 };
 Voice g_v[kVoices];
+volatile u64 g_mix_enter;   // system tick at which the running mix() took the lock (0: not inside)
 LightLock g_lock = 1;
 bool g_ready;
 ndspWaveBuf g_wb[kBuffers];
@@ -71,7 +72,11 @@ uint64_t pitch_step(uint16_t r) {
     const uint64_t fns = 1024 + (r & 1023);
     // 44100 * 2^oct * fns / 1024 samples per second -> per output sample, 32.32
     uint64_t s = (uint64_t(44100) * fns << 22) / kRate;   // 2^32 / 1024 = 2^22
-    return oct >= 0 ? s << oct : s >> -oct;
+    s = oct >= 0 ? s << oct : s >> -oct;
+    // a real voice never runs faster than a few samples per output sample; an unprogrammed register image (pitch
+    // octave 7) made the decoder below chew through millions of samples per frame with the lock held
+    const uint64_t kMaxStep = uint64_t(8) << 32;
+    return s > kMaxStep ? kMaxStep : s;
 }
 
 // TL (0.375 dB steps), DISDL (0..15, 15 = 0 dB, -3 dB a step, 0 = off), DIPAN (bit 4: which side is attenuated).
@@ -120,6 +125,7 @@ inline int32_t sample_at(Voice& v, uint32_t i, const uint8_t* ram) {
         else if (v.fmt == kAdpcmLong) v.dec_at = i;   // ring buffer: the state runs on
         else { v.sig = 0; v.quant = 0x7f; v.dec_at = 0; }
     }
+    if (i > v.dec_at + 4096u) v.dec_at = i - 4096u;   // never decode more than a few KiB behind (the state runs on)
     while (v.dec_at <= i) {
         if (v.dec_at == v.lsa) { v.sig_l = v.sig; v.quant_l = v.quant; }
         const uint8_t b = ram[(v.sa + (v.dec_at >> 1)) & kRamMask];
@@ -140,6 +146,8 @@ void mix(int16_t* out, int frames) {
     memset(acc, 0, sizeof(int32_t) * size_t(frames) * 2);
     const uint8_t* ram = k3ds_aica_ram();
     LightLock_Lock(&g_lock);
+    const u64 t0 = svcGetSystemTick();
+    g_mix_enter = t0;
     for (auto& v : g_v) {
         if (!v.on || !ram) continue;
         for (int f = 0; f < frames; ++f) {
@@ -147,7 +155,8 @@ void mix(int16_t* out, int frames) {
             if (v.lea && i >= v.lea) {
                 if (v.loop && v.lea > v.lsa) {
                     const uint64_t span = uint64_t(v.lea - v.lsa) << 32;
-                    while ((v.pos >> 32) >= v.lea) v.pos -= span;
+                    const uint64_t base = uint64_t(v.lsa) << 32;
+                    v.pos = base + (v.pos - base) % span;
                     i = uint32_t(v.pos >> 32);
                 } else { v.on = false; break; }
             }
@@ -167,7 +176,20 @@ void mix(int16_t* out, int frames) {
             v.pos += v.step;
         }
     }
+    g_mix_enter = 0;
+    const u64 dt = (svcGetSystemTick() - t0) / CPU_TICKS_PER_USEC;
+    static int slow_logged;
+    int slow_voice = -1;
+    if (dt > 20000 && slow_logged < 8) {
+        for (int k = 0; k < kVoices; ++k) if (g_v[k].on) { slow_voice = k; break; }
+        ++slow_logged;
+    }
     LightLock_Unlock(&g_lock);
+    if (slow_voice >= 0) {
+        const Voice& v = g_v[slow_voice];
+        re4dc_log("audio: slow mix %u us (first voice %d fmt %d pos %u step %u lsa %u lea %u loop %d)\n", unsigned(dt),
+                  slow_voice, int(v.fmt), unsigned(v.pos >> 32), unsigned(v.step >> 20), v.lsa, v.lea, int(v.loop));
+    }
     for (int k = 0; k < frames * 2; ++k) {
         const int32_t s = acc[k];
         out[k] = int16_t(s < -32768 ? -32768 : s > 32767 ? 32767 : s);
@@ -293,5 +315,10 @@ int k3ds_aica_kos_pos(int ch, uint32_t* pos) {
     return 1;
 }
 int k3ds_audio_ready(void) { return g_ready; }
+// ms the mixer has been inside one mix() call (0 when it is not), for the watchdog file
+unsigned k3ds_mix_busy_ms(void) {
+    const u64 e = g_mix_enter;
+    return e ? unsigned((svcGetSystemTick() - e) / (CPU_TICKS_PER_USEC * 1000)) : 0;
+}
 
 }  // extern "C"
