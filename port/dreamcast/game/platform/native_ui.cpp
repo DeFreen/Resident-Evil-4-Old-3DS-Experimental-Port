@@ -1627,7 +1627,12 @@ void list_begin_timed(pvr_list_t list,bool& failed){
 // Test aid (never on a play disc): dc/crashtest.txt "pvrhang <ui frame> <n>" swallows n render-done interrupts
 // from that frame on (render_busy stays set as on the console), "pvrlist <ui frame>" one translucent list-done.
 namespace pvr_recover {
+#if defined(__arm__)
+// 3DS: a render can legitimately take seconds (the SD card stalls the presenter); never declare it stuck early
+constexpr unsigned kStuckMs=120000,kStuckErrMs=100,kGiveUp=100000;
+#else
 constexpr unsigned kStuckMs=1000,kStuckErrMs=100,kGiveUp=8;
+#endif
 #if RE4DC_MV_SHADOWS
 // MV_SHADOWS: the opaque modifier volume list is enabled too (its OPB is allocated), so KOS waits for its list-done.
 constexpr unsigned kNLists=4;

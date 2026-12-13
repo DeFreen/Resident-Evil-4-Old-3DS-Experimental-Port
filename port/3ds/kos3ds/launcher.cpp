@@ -220,7 +220,7 @@ void presenter_thread(void*) {
             static unsigned drawn_total;
             drawn_total += drawn ? 1u : 0u;
             if ((drawn_total < 60 && now < 20000000ULL) || g_fatal) { draw_console(); gfxFlushBuffers(); }
-            flush_log();
+            // the log is flushed by the watchdog thread: an SD stall here would block the render completions
             next_console = now + 2000000;   // the log reaches the SD card every 2 s (each write waits on the card)
         }
         if (!drawn) svcSleepThread(1000000);
