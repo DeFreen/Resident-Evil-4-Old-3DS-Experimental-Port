@@ -120,6 +120,7 @@ void vblank_thread(void*) {
 // Hang watch on its own high-priority thread (the vblank thread can block on the irq lock a stuck thread holds):
 // no scene finished for 5 s -> every thread's state, once per stall.
 extern "C" void k3ds_thread_report(void);
+extern "C" volatile unsigned k3ds_audio_stage;
 extern "C" int k3ds_thread_table(char* b, int cap);
 extern "C" int k3ds_io_files(char* b, int cap);
 extern "C" uint32_t k3ds_frame_count(void);
@@ -158,7 +159,6 @@ void watchdog_thread(void*) {
         }
         {   // a live status line on the bottom screen (row 30): a frozen console keeps the last one for a photo
             static unsigned tick;
-            extern volatile unsigned k3ds_audio_stage;
             if (g_console_dev && g_console_dev->write_r && (++tick & 3) == 0) {
                 char b[64];
                 const int n = snprintf(b, sizeof b, "\x1b[30;1Ht%u f%u rs%d/%d au%x      ", unsigned(k3ds_us() / 1000000ULL),
