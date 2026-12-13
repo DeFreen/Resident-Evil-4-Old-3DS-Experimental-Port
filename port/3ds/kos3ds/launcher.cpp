@@ -156,6 +156,17 @@ void watchdog_thread(void*) {
             if (at < 0) { at = low; samples[at] = { fn, site, 0 }; }
             ++samples[at].n;
         }
+        {   // a live status line on the bottom screen (row 30): a frozen console keeps the last one for a photo
+            static unsigned tick;
+            extern volatile unsigned k3ds_audio_stage;
+            if (g_console_dev && g_console_dev->write_r && (++tick & 3) == 0) {
+                char b[64];
+                const int n = snprintf(b, sizeof b, "\x1b[30;1Ht%u f%u rs%d/%d au%x      ", unsigned(k3ds_us() / 1000000ULL),
+                                       unsigned(k3ds_frame_count()), int(k3ds_render_stage), int(k3ds_render_detail), k3ds_audio_stage);
+                g_console_dev->write_r(_REENT, nullptr, b, size_t(n < 63 ? n : 63));
+                gfxFlushBuffers();
+            }
+        }
         if (k3ds_us() - perf_t >= 4000000ULL) {   // every 4 s: where the time goes (console tuning)
             const uint64_t now = k3ds_us();
             const uint32_t f = k3ds_frame_count(), frames = f - perf_f;
