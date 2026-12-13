@@ -1,0 +1,55 @@
+; re4dc 3DS: the Dreamcast TA's screen-space vertices (x, y in framebuffer pixels, z = 1/w) on the PICA200.
+; xf = (sx, sy, ox, oy): ndc_x = x*sx + ox, ndc_y_down = y*sy + oy.  zk.x = depth scale k (z_ndc = -k / w).
+; The top screen is a rotated 240x400 framebuffer: clip.x = -ndc_y_down, clip.y = -ndc_x.
+; Perspective-correct texturing: clip = ndc * w with w = 1/z.
+
+.fvec xf, zk
+.constf one(1.0, 0.0, -1.0, 0.0)
+.constf lg(0.0125, 0.5, 0.000001, 1.0)
+.constf ws(0.015625, 0.0, 0.0, 0.0)
+.alias ones one.xxxx
+.alias zero one.yyyy
+
+.out outpos position
+.out outtc0 texcoord0
+.out outclr color
+
+.alias inpos v0
+.alias intex v1
+.alias inclr v2
+
+.proc main
+	; r0.xy = ndc (x, y down)
+	mov r1.xy, xf.xy
+	mov r2.xy, xf.zw
+	mad r0.xy, inpos.xy, r1.xy, r2.xy
+	; r3.x = w = 1 / z
+	rcp r3.x, inpos.z
+	; the world's w reaches tens of thousands (1/w ~ 3e-5 on the village ground), which the PICA does not
+	; rasterise; one constant factor for every vertex keeps the projection and the perspective-correct ratios
+	mov r9, ws
+	mul r3.x, r3.x, r9.x
+	; clip
+	mul r4.x, -r0.y, r3.x
+	mul r4.y, -r0.x, r3.x
+	mov outpos.x, r4.x
+	mov outpos.y, r4.y
+	; depth: d = log2(z) / 80 + 0.5, clamped to (0, 1]: larger z (nearer) is larger d, as the PVR compares 1/w.
+	; A logarithm keeps the precision of the whole 2^-40 .. 2^40 range (a scale by the frame's largest 1/w
+	; crushed the world into a few depth steps whenever a HUD vertex came close). z_ndc = -d: clip.z = -d * w.
+	lg2 r7.x, inpos.z
+	mov r8, lg
+	mad r7.x, r7.x, r8.x, r8.y
+	max r7.x, r7.x, r8.z
+	min r7.x, r7.x, r8.w
+	mul r5.x, -r7.x, r3.x
+	mov outpos.z, r5.x
+	mov outpos.w, r3.x
+	; texcoord (u, 1 - v): the PICA reads t = 1 at the first texture row
+	mov outtc0.x, intex.x
+	add r6.x, ones.x, -intex.y
+	mov outtc0.y, r6.x
+	mov outtc0.zw, zero
+	mov outclr, inclr
+	end
+.end

@@ -1,0 +1,2535 @@
+// game/dvd: DVD read queue, ARAM DMA queue, disc error screen (D:/Bio4/Prog/dvd.cpp).
+// 54/55 functions byte-identical (LinkQueue/MesSysMessage/ErrCheck: objdiff shows reloc-only rows);
+// every section has the original size and the data sections match. Initialize: no `n = name`
+// local; `name` is used directly after the if/else, so the `&name` copy (`mr r28,r29`) is a gcse
+// PRE copy inserted at the end of the else block, i.e. right after the DVDConvertPathToEntrynum
+// call (C++ EH ends the block at the call); a source-level copy is hoisted above the call.
+//  - ErrCheck: `pMes`/`pStr` (3 refs each, live around the loop, REG_EQUIV-doubled lengths
+//    390/386 -> priority buckets 76/77, the later-declared pStr won r21) share one bucket once the
+//    `flags_54` tests share one `msg = -1; cont = 0` body through a goto: the two duplicated arms
+//    were cross-jumped only in jump2, after global alloc, so they counted 2 extra insns in both
+//    ranges. Still off:
+//  - DiscChange (matching): the `game[4]` template copy loads words 0,8,c,4 because the first
+//    `pSys->region` read goes through a reference (`SysRef`): a MEM without the scalar flag is not
+//    exempt from the preceding stack stores, so all four stores rank equally in sched2 and the
+//    copy keeps its template order (with a plain `pSys` only the word-4 store gated the load via
+//    the r9 anti-dependence and its load ranked first).
+#include "types.h"
+#include "dvd.h"
+#if defined(RE4DC_GAME) && !defined(__PPC__)
+#include "gc_asset_audio.h"
+#else
+#define RE4DC_GCA_BANK_BEGIN(...) ((void)0)
+#define RE4DC_GCA_BANK_PIECE(...) ((void)0)
+#define RE4DC_GCA_BANK_END(...) ((void)0)
+#endif
+#if defined(RE4DC_GAME)
+#include "native_event_file.h"
+#if !defined(__PPC__)
+#include "native_io.h"
+#endif
+#endif
+
+// The file table is defined before the other headers are included: its strings precede the
+// map_obj.h/light.h/widget.h/card.h/sofdec.h strings in the original .rodata.
+FileTblEntry FileTbl[] = {
+    {"bgm/bio4str.hed", 0},
+    {"bgm/bio4bgm.sbb", 0},
+    {"etc/moji8.tpl", 0},
+    {"etc/core.das", 0},
+    {"em/em1f.das", 0},
+    {"rel/em1f.rel", 0},
+    {"em/pl00.das", 0},
+    {"em/wep01.das", 0},
+    {"rel/wep01.rel", 0},
+    {"em/wep02.das", 0},
+    {"rel/wep02.rel", 0},
+    {"etc/title.das", 0},
+    {"em/em20.das", 0},
+    {"rel/em20.rel", 0},
+    {"em/em21.das", 0},
+    {"rel/em21.rel", 0},
+    {"em/em22.das", 0},
+    {"rel/em22.rel", 0},
+    {"em/em23.das", 0},
+    {"rel/em23.rel", 0},
+    {"em/em24.das", 0},
+    {"rel/em24.rel", 0},
+    {"em/em25.das", 0},
+    {"rel/em25.rel", 0},
+    {"em/em10.das", 0},
+    {"rel/em10.rel", 0},
+    {"rel/pl02.rel", 0},
+    {"em/pl15.das", 0},
+    {"em/em06.das", 0},
+    {"rel/em06.rel", 0},
+    {"em/em11.das", 0},
+    {"rel/em11.rel", 0},
+    {"em/em26.das", 0},
+    {"rel/em26.rel", 0},
+    {"em/pl01.das", 0},
+    {"em/wep14.das", 0},
+    {"rel/wep14.rel", 0},
+    {"em/em27.das", 0},
+    {"rel/em27.rel", 0},
+    {"etc/youdied.tpl", 0},
+    {"etc/thank.tpl", 0},
+    {"em/em28.das", 0},
+    {"rel/em28.rel", 0},
+    {"em/em12.das", 0},
+    {"rel/em12.rel", 0},
+    {"em/wep99.das", 0},
+    {"em/em15.das", 0},
+    {"rel/em15.rel", 0},
+    {"em/em16.das", 0},
+    {"rel/em16.rel", 0},
+    {"em/em17.das", 0},
+    {"rel/em17.rel", 0},
+    {"em/em18.das", 0},
+    {"rel/em18.rel", 0},
+    {"em/em19.das", 0},
+    {"rel/em19.rel", 0},
+    {"em/em13.das", 0},
+    {"em/em14.das", 0},
+    {"em/em1a.das", 0},
+    {"rel/em1a.rel", 0},
+    {"em/em1b.das", 0},
+    {"rel/em1b.rel", 0},
+    {"em/em29.das", 0},
+    {"rel/em29.rel", 0},
+    {"em/em2a.das", 0},
+    {"rel/em2a.rel", 0},
+    {"rel/st0.rel", 0},
+    {"em/em2b.das", 0},
+    {"rel/em2b.rel", 0},
+    {"em/wep07.das", 0},
+    {"rel/wep07.rel", 0},
+    {"em/em2c.das", 0},
+    {"rel/em2c.rel", 0},
+    {"em/pl14.das", 0},
+    {"rel/pl14.rel", 0},
+    {"em/em2d.das", 0},
+    {"rel/em2d.rel", 0},
+    {"em/pl07.das", 0},
+    {"rel/pl07.rel", 0},
+    {"rel/em13.rel", 0},
+    {"rel/em14.rel", 0},
+    {"em/pl03.das", 0},
+    {"rel/pl03.rel", 0},
+    {"em/em2e.das", 0},
+    {"rel/em2e.rel", 0},
+    {"em/em2f.das", 0},
+    {"rel/em2f.rel", 0},
+    {"em/em30.das", 0},
+    {"rel/em30.rel", 0},
+    {"etc/memcard.das", 0},
+    {"em/pl08.das", 0},
+    {"em/pl09.das", 0},
+    {"em/pl0a.das", 0},
+    {"em/pl0f.das", 0},
+    {"rel/pl0f.rel", 0},
+    {"bgm/bio4evt.sbb", 0},
+    {"bgm/bio4midi.hed", 0},
+    {"bgm/bio4midi.dat", 0},
+    {"em/pl11.das", 0},
+    {"rel/pl11.rel", 0},
+    {"em/em34.das", 0},
+    {"rel/em34.rel", 0},
+    {"em/wep19.das", 0},
+    {"rel/wep19.rel", 0},
+    {"bgm/doorse.hed", 0},
+    {"bgm/doorse.dat", 0},
+    {"bgm/bgmtbl.dat", 0},
+    {"em/pl12.das", 0},
+    {"rel/pl12.rel", 0},
+    {"em/wep11.das", 0},
+    {"rel/wep11.rel", 0},
+    {"em/wep10.das", 0},
+    {"rel/wep10.rel", 0},
+    {"em/wep12.das", 0},
+    {"rel/wep12.rel", 0},
+    {"em/wep13.das", 0},
+    {"rel/wep13.rel", 0},
+    {"em/pl0e.das", 0},
+    {"rel/pl0e.rel", 0},
+    {"em/wep16.das", 0},
+    {"rel/wep16.rel", 0},
+    {"em/pl10.das", 0},
+    {"rel/pl10.rel", 0},
+    {"em/em35.das", 0},
+    {"rel/em35.rel", 0},
+    {"em/wep09.das", 0},
+    {"rel/wep09.rel", 0},
+    {"em/em3b.das", 0},
+    {"rel/em3b.rel", 0},
+    {"em/wep03.das", 0},
+    {"em/em39.das", 0},
+    {"rel/em39.rel", 0},
+    {"em/wep15.das", 0},
+    {"rel/wep15.rel", 0},
+    {"em/wep05.das", 0},
+    {"rel/wep05.rel", 0},
+    {"em/wep06.das", 0},
+    {"rel/wep06.rel", 0},
+    {"em/wep04.das", 0},
+    {"rel/wep04.rel", 0},
+    {"em/em3c.das", 0},
+    {"rel/em3c.rel", 0},
+    {"em/wep08.das", 0},
+    {"rel/wep08.rel", 0},
+    {"em/wep17.das", 0},
+    {"rel/wep17.rel", 0},
+    {"rel/st1_0.rel", 0},
+    {"rel/st2_0.rel", 0},
+    {"rel/st3_0.rel", 0},
+    {"rel/st1_1.rel", 0},
+    {"em/em32.das", 0},
+    {"rel/em32.rel", 0},
+    {"rel/st1_2.rel", 0},
+    {"em/em38.das", 0},
+    {"rel/em38.rel", 0},
+    {"em/em3d.das", 0},
+    {"rel/em3d.rel", 0},
+    {"em/em1c.das", 0},
+    {"rel/em1c.rel", 0},
+    {"rel/st2_1.rel", 0},
+    {"rel/st2_2.rel", 0},
+    {"em/wep00.das", 0},
+    {"rel/wep00.rel", 0},
+    {"em/em36.das", 0},
+    {"rel/em36.rel", 0},
+    {"rel/st1_3.rel", 0},
+    {"em/em31.das", 0},
+    {"rel/em31.rel", 0},
+    {"em/pl0b.das", 0},
+    {"rel/pl0b.rel", 0},
+    {"em/em1d.das", 0},
+    {"rel/em1d.rel", 0},
+    {"em/wep18.das", 0},
+    {"em/wep20.das", 0},
+    {"em/wep33.das", 0},
+    {"rel/wep33.rel", 0},
+    {"em/em1e.das", 0},
+    {"rel/em1e.rel", 0},
+    {"em/wep30.das", 0},
+    {"rel/wep30.rel", 0},
+    {"em/pl0c.das", 0},
+    {"rel/pl0c.rel", 0},
+    {"em/em3e.das", 0},
+    {"rel/emmark.rel", 0},
+    {"em/em3a.das", 0},
+    {"rel/em3a.rel", 0},
+    {"rel/st4_0.rel", 0},
+    {"rel/st2_3.rel", 0},
+    {"em/pl06.das", 0},
+    {"rel/pl06.rel", 0},
+    {"em/pl05.das", 0},
+    {"em/wep26.das", 0},
+    {"rel/wep26.rel", 0},
+    {"em/wep27.das", 0},
+    {"rel/wep27.rel", 0},
+    {"em/wep28.das", 0},
+    {"rel/wep28.rel", 0},
+    {"em/pl0a.das", 0},
+    {"rel/pl0a.rel", 0},
+    {"em/pl0d.das", 0},
+    {"rel/pl0d.rel", 0},
+    {"rel/st3_1.rel", 0},
+    {"rel/st3_2.rel", 0},
+    {"rel/st3_3.rel", 0},
+    {"em/wep34.das", 0},
+    {"rel/wep34.rel", 0},
+    {"em/wep35.das", 0},
+    {"rel/wep35.rel", 0},
+    {"em/wep36.das", 0},
+    {"rel/wep36.rel", 0},
+    {"em/wep37.das", 0},
+    {"rel/wep37.rel", 0},
+    {"em/wep38.das", 0},
+    {"rel/wep38.rel", 0},
+    {"em/wep39.das", 0},
+    {"rel/wep39.rel", 0},
+    {"em/wep40.das", 0},
+    {"rel/wep40.rel", 0},
+    {"em/wep29.das", 0},
+    {"rel/wep29.rel", 0},
+    {"em/wep41.das", 0},
+    {"rel/wep41.rel", 0},
+    {"em/wep42.das", 0},
+    {"rel/wep42.rel", 0},
+    {"em/wep43.das", 0},
+    {"rel/wep43.rel", 0},
+    {"em/wep44.das", 0},
+    {"rel/wep44.rel", 0},
+    {"em/em46.das", 0},
+    {"em/em4c.das", 0},
+    {"em/em4d.das", 0},
+    {"em/em4f.das", 0},
+    {"em/em50.das", 0},
+    {"em/em56.das", 0},
+    {"em/em5c.das", 0},
+    {"em/em5d.das", 0},
+    {"em/em5f.das", 0},
+    {"em/em60.das", 0},
+    {"em/em66.das", 0},
+    {"em/em6c.das", 0},
+    {"em/em6d.das", 0},
+    {"em/em6f.das", 0},
+    {"em/em70.das", 0},
+    {"rel/st2_4.rel", 0},
+    {"em/wep21.das", 0},
+    {"em/wep24.das", 0},
+    {"em/wep31.das", 0},
+    {"em/wep32.das", 0},
+    {"em/wep25.das", 0},
+    {"em/wep45.das", 0},
+    {"rel/wep45.rel", 0},
+    {"em/wep46.das", 0},
+    {"em/wep47.das", 0},
+    {"rel/wep47.rel", 0},
+};
+
+#include "global.h"
+#include "map_obj.h"
+#include "light.h"
+#include "widget.h"
+#include "card.h"
+#include "sofdec.h"
+#include "dvd.h"
+#include "main.h"
+#include "main_mem.h"
+#include "main_sub.h"
+#include "scheduler.h"
+#include "mes.h"
+#include "pad.h"
+#include "eprintf.h"
+#include "gx.h"
+#if !defined(__PPC__)
+#include "re4dc_platform.h"
+#if defined(RE4DC_GAME)
+#include "resident_bounds.hpp"
+#endif
+#endif
+
+extern "C" {
+void OSReport(const char* fmt, ...);
+int sprintf(char* buf, const char* fmt, ...);
+void* memcpy(void* dst, const void* src, unsigned int n);
+void DCFlushRange(void* addr, u32 nBytes);
+u32 OSGetTick();
+u32 OSGetConsoleSimulatedMemSize();
+void PADControlMotor(int chan, u32 cmd);
+void GXSetCopyClear(GXColor clear_clr, u32 clear_z);
+void GXCopyDisp(void* dest, u8 clear);
+void ADXGC_SetupDvdFs(int mode);
+u16 OSGetFontEncode();
+int OSInitFont(void* fontData);
+char* OSGetFontTexture(const char* string, void** image, s32* x, s32* y, s32* width);
+void trans2aram_cb(u32 req);
+void dvdread_callback(s32 result, DVDFileInfo* fi);
+void aram_cb(u32 req);
+void readcancel_cb(s32 result, DVDCommandBlock* cb);
+void EprintfFlush();
+}
+
+#if defined(__PPC__)
+extern int vsync_cnt;
+#else
+// Busy-waited on by main() and dvd.cpp while the vblank handler advances it:
+// the Dreamcast compiler must re-read it on every iteration.
+volatile extern int vsync_cnt;
+#endif
+extern int eprintf_init;
+
+// Read through a reference: a MEM with neither the struct nor the scalar flag, so the load is
+// not hoisted above the preceding `vsync_cnt = 0` scalar store (ErrCheck).
+static inline s32 IRef(s32& v) { return v; }
+// Same for the first pSys read of DiscChange: without the scalar flag the `lwz r9,pSys` is not
+// exempt from the game[] template stores (fixed_scalar_and_varying_struct_p), so every store
+// ranks 7 in sched2 and the copy issues in template order (0, 8, c, 4) like the original.
+static inline SystemWork* SysRef(SystemWork*& p) { return p; }
+
+// Low memory globals (OSPhysicalToCached(0x00F8) = bus clock); a struct member so the
+// address splits into `lis 0x8000` + displacement.
+struct OSLowMem {
+    u8 pad_0[0xF8];
+    u32 busClock;  // 0xF8
+};
+#if defined(__PPC__)
+#define OS_BUS_CLOCK (((OSLowMem*) 0x80000000)->busClock)
+#else
+#define OS_BUS_CLOCK RE4DC_BUS_CLOCK
+#endif
+#define OS_TIMER_CLOCK (OS_BUS_CLOCK / 4)
+#define OSTicksToMilliseconds(ticks) ((ticks) / (OS_TIMER_CLOCK / 1000))
+
+#include "snd.h"
+
+// Stream work (snd_ram `Snd_str_work[4]`, 0x14C bytes), only the debug display fields.
+struct DvdSndStrWork {
+    u16 status;   // 0x00
+    s16 no;       // 0x02
+    u8 pad_4[5];
+    s8 state;     // 0x09
+    u8 pad_A[0x20 - 0xA];
+    u32 req;      // 0x20
+    u8 err;       // 0x24
+    u8 cancel;    // 0x25
+    u8 pad_26[0x14C - 0x26];
+};
+extern "C" DvdSndStrWork Snd_str_work[4];
+
+#define ALIGN32(x) (((x) + 0x1F) & ~0x1F)
+#if defined(__PPC__)
+#define DVD_BUFF ((void*) 0x80350000)
+#define DVD_BUFF2 ((void*) 0x80360000)
+#define DVD_HALF 0x10000
+#define DVD_WHOLE 0x20000
+#else
+// DVD_BUFF_KB (lane heap-margin25): the halves and the whole piece follow the platform buffer size (default 128 KB).
+#define DVD_WHOLE RE4DC_DVD_BUFF_BYTES
+#define DVD_HALF (RE4DC_DVD_BUFF_BYTES / 2)
+// The 128 KB read staging area at the GameCube's fixed 0x80350000 is a platform buffer here.
+#define DVD_BUFF ((void*) re4dc_dvd_buff)
+#define DVD_BUFF2 ((void*) (re4dc_dvd_buff + DVD_HALF))
+#endif
+#if defined(RE4DC_DVD_BORROW) && RE4DC_DVD_BORROW
+// DVD_BORROW=1 (lane heap-margin25; needs DVD_BUFF_KB): while the game loads (boot, new game, a room change: from
+// gameRoomMemInit, and from power-on, to the end of gameRoomInit), a transfer larger than the static staging area reads
+// its pieces through a block carved from the top of heap 4's highest free cell (DVD_BORROW_KB), provided heap 4 keeps
+// DVD_BORROW_SPARE bytes free beside it. The block goes back when that transfer's last piece has been moved (or it is
+// cancelled), so room setup and gameplay never see it; mid-room reads (BGM, weapons, the s30 movie) use the static area.
+#include "main_mem.h"
+extern "C" void OSFreeToHeap(int heap, void* p);
+int re4dc_dvd_borrow_window = 1;   // game.cpp: 1 from power-on / gameRoomMemInit to the end of gameRoomInit
+static u8* dvdBorrow;
+static int dvdBorrowHeap = -1, dvdBorrowHandle = -1;
+static unsigned dvdBorrowTakes, dvdBorrowSkips;
+static OSHeapDescriptor* dvdHeapDesc(int h) { return (OSHeapDescriptor*) ((re4dc_mem.heap + 0x1FU) & ~0x1FU) + h; }
+// The live heap whose largest free cell holds the block with DVD_BORROW_SPARE left over (boot / title only:
+// once heap 4 exists, no borrow). -1: none.
+static int dvdBorrowPick(s32 size)
+{
+    int best = -1; s32 best_free = 0;
+    for (int i = 0; i < MEM_HEAP_NUM; ++i) {
+        const int k = i == 0 ? 4 : i == 4 ? 0 : i;
+        if (Heap[k].handle < 0 || !memCheckHeapActive(k)) continue;
+        if (k == 4) break;   // heap 4 up: room loads read in 64 KB pieces (a heap-4 borrow fragments it: s30 -7 KB)
+        s32 big = 0;
+        for (OSHeapCell* c = dvdHeapDesc(Heap[k].handle)->free; c; c = c->next) if (c->size > big) big = c->size;
+        if (big >= size + (s32) RE4DC_DVD_BORROW_SPARE && big > best_free) {
+            best = k; best_free = big;
+            if (k == 4) break;
+        }
+    }
+    return best;
+}
+static void* dvdBorrowTop(int heap, u32 need)
+{
+    // as read.cpp wepHeap4AllocTop (WEAPON_HEAP4_TOP): the top of the highest free cell, a plain allocated cell
+    OSHeapDescriptor* d = dvdHeapDesc(Heap[heap].handle);
+    const s32 size = (s32) (((need + 0x1FU) & ~0x1FU) + 0x20U);
+    OSHeapCell* best = 0;
+    for (OSHeapCell* c = d->free; c; c = c->next) {
+        if (c->size >= size) best = c;
+    }
+    if (best == 0 || best->size - size < 0x40) return 0;   // never take a whole cell
+    best->size -= size;
+    OSHeapCell* cell = (OSHeapCell*) ((u8*) best + best->size);
+    cell->size = size;
+    cell->prev = 0;
+    cell->next = d->allocated;
+    if (cell->next) cell->next->prev = cell;
+    d->allocated = cell;
+    return (u8*) cell + 0x20;
+}
+static void dvdBorrowTake(s32 left)
+{
+    if (dvdBorrow || !re4dc_dvd_borrow_window || left <= (s32) DVD_WHOLE) return;
+    const int heap = dvdBorrowPick((s32) RE4DC_DVD_BORROW_BYTES + 0x20);
+    if (heap < 0) {
+        ++dvdBorrowSkips;
+        return;
+    }
+    dvdBorrow = (u8*) dvdBorrowTop(heap, RE4DC_DVD_BORROW_BYTES);
+    if (dvdBorrow) {
+        ++dvdBorrowTakes;
+        dvdBorrowHeap = heap;
+        dvdBorrowHandle = Heap[heap].handle;
+    } else {
+        ++dvdBorrowSkips;
+    }
+}
+static void dvdBorrowGive()
+{
+    if (!dvdBorrow) return;
+    // the heap can only have been rebuilt if a transfer spanned it (never seen): then the block went with it
+    if (Heap[dvdBorrowHeap].handle == dvdBorrowHandle && memCheckHeapActive(dvdBorrowHeap))
+        OSFreeToHeap(dvdBorrowHandle, dvdBorrow);
+    else
+        OSReport("DVD borrow: heap %d rebuilt under the block" "\n", dvdBorrowHeap);
+    dvdBorrow = 0;
+    dvdBorrowHeap = dvdBorrowHandle = -1;
+}
+// gameRoomMemInit, before heap 4 is rebuilt (a transfer never spans it; logged if one did).
+extern "C" void re4dc_dvd_borrow_room_reset()
+{
+    if (dvdBorrow) OSReport("DVD borrow: dropped at room reset" "\n");
+    dvdBorrow = 0;
+    re4dc_dvd_borrow_window = 1;
+}
+extern "C" void re4dc_dvd_borrow_window_end()
+{
+    if (re4dc_dvd_borrow_window) OSReport("DVD borrow: load window end takes=%u skips=%u held=%d" "\n", dvdBorrowTakes, dvdBorrowSkips, dvdBorrow != 0);
+    re4dc_dvd_borrow_window = 0;
+}
+#define DVD_STAGE ((void*) (dvdBorrow ? dvdBorrow : (u8*) DVD_BUFF))
+#define DVD_PIECE (dvdBorrow ? (s32) RE4DC_DVD_BORROW_BYTES : (s32) DVD_WHOLE)
+#define DVD_BORROW_TAKE(left) dvdBorrowTake(left)
+#define DVD_BORROW_GIVE() dvdBorrowGive()
+#else
+#define DVD_STAGE DVD_BUFF
+#define DVD_PIECE DVD_WHOLE
+#define DVD_BORROW_TAKE(left) ((void) 0)
+#define DVD_BORROW_GIVE() ((void) 0)
+#endif
+
+// status field of cDvdQueue::flag
+enum {
+    ST_PUSH = 0,
+    ST_READ = 1,
+    ST_COMPLETE = 2,
+    ST_CANCEL = 3,
+    ST_ERROR = 4
+};
+
+
+DvdReq DvdReqWork;
+cDvd Dvd;
+cAram Aram;
+static u8 header_buff[0x800] __attribute__((aligned(32)));
+u8 header_save[0x800] __attribute__((aligned(32)));
+DvdHeader* pFilehead[2];
+static DvdHeader* pFilehead_save[2];
+
+// Queues a read of FileTbl entry `fileNo` (optionally `length` bytes from `ofs`) to `dst` / ARAM
+// `aram` with the DvdReqWork mode bits; the caller's file / line are kept for the error screen.
+// Returns the request number for ReadCheck.
+int DvdRead(int fileNo, void* dst, u32 aram, u32 ofs, u32 length, int mode, const char* file, int line)
+{
+    DvdReq* w = &DvdReqWork;
+
+    memclr_asm(w, sizeof(DvdReq));
+    w->dst = dst;
+    w->fileNo = fileNo;
+    w->aram = aram;
+    w->ofs = ofs;
+    w->length = length;
+    w->prio = 4;
+    w->mode = mode;
+    sprintf(w->file, "%s", file);
+    w->line = line;
+    return Dvd.ReadReq();
+}
+
+// Same for a file given by path (mode 3 = allocate the destination on the main heap, bit 0x10 =
+// through the data controller, 0x11 debug heap). Every unit's DVD_READ_N / DvdReadN goes here.
+int DvdReadN(const char* name, void* dst, int a, int b, int c, int mode, const char* file, int line)
+{
+    DvdReq* w = &DvdReqWork;
+
+    memclr_asm(w, sizeof(DvdReq));
+    sprintf(w->name, "%s", name);
+    w->dst = dst;
+    w->fileNo = 0xFFFF;
+    w->aram = a;
+    w->ofs = b;
+    w->length = c;
+    w->prio = 4;
+    w->mode = mode;
+    sprintf(w->file, "%s", file);
+    w->line = line;
+    return Dvd.ReadReq();
+}
+
+#if defined(RE4DC_GAME) && RE4DC_EVENT_SWAP_RELOAD
+// EVENT_SWAP_RELOAD (lane ch5found16, 10-17; default 0). The GC exchanges an enemy archive's first `size` bytes with
+// an event read to ARAM (event.cpp readEvent / EvtFree: the event plays from the archive's memory while the enemy
+// waits, then the archive comes back). Here the event side is an immutable EVD reference with no mutable ARAM copy, so:
+// swap-in records the archive region's differences from its disc file (readEmData's in-place binds) and its CRC, then
+// installs the event file into the region; swap-back re-reads the region from the disc file, puts the runs back and
+// requires the same CRC (else MISSING: never a silently different archive). The event's own bytes are not kept: the
+// unit is cleared right after the swap-back, as on GC. Cost: two disc reads of the region (one at each end).
+extern "C" const char* re4dc_event_file_unit(unsigned address, unsigned bytes);
+extern "C" unsigned long long re4dc_swap_reload_now_us(void);   // native_event_file.cpp (KOS timer)
+extern "C" int re4dc_event_file_install_direct(const char* name, unsigned bytes, void* destination);
+extern "C" const char* re4dc_em_arc_file(const void* pointer, unsigned bytes);
+extern "C" int re4dc_swap_reload_record(const char*, const void*, unsigned, void*, unsigned, void*, unsigned, unsigned*);
+extern "C" int re4dc_swap_reload_restore(const char*, void*, unsigned, const void*, unsigned, unsigned);
+namespace {
+struct SwapReload { void* mram; u32 aram, size; const char* file; void* runs; u32 used, crc; };
+SwapReload swap_reload[2];
+const u32 kSwapRunsCap = 0x10000;
+}
+static int re4dc_event_swap_reload(void* mram, u32 aram, u32 size)
+{
+    if (Dvd.pCur_queue) {
+        while (Dvd.pCur_queue->chk(0x20)) {
+            Dvd.pCur_queue->Read();
+        }
+    }
+    const unsigned long long t0 = re4dc_swap_reload_now_us();
+    for (auto& s : swap_reload) {
+        if (s.mram != mram || s.aram != aram || s.size != size) continue;
+        const int ok = re4dc_swap_reload_restore(s.file, mram, size, s.runs, s.used, s.crc);
+        re4dc_log("event swap reload: restore %s bytes=%u runs=%u crc=%08x ok=%d wait_us=%u\n", s.file, (unsigned) size,
+                  (unsigned) s.used, (unsigned) s.crc, ok, (unsigned) (re4dc_swap_reload_now_us() - t0));
+        Mem_free(s.runs);
+        s = SwapReload{};
+        return ok ? 1 : -1;
+    }
+    const char* evd = re4dc_event_file_unit(aram, size);
+    const char* em = re4dc_em_arc_file(mram, size);
+    SwapReload* s = 0;
+    for (auto& e : swap_reload) {
+        if (!e.mram) { s = &e; break; }
+    }
+    if (!evd || !em || !s) {
+        re4dc_log("event swap reload: refused mram=%08x aram=%08x size=%u evd=%s em=%s slot=%d\n", (unsigned) (u32) mram,
+                  (unsigned) aram, (unsigned) size, evd ? evd : "-", em ? em : "-", s != 0);
+        return 0;
+    }
+    void* runs = MEM_ALLOC(kSwapRunsCap, 1, 0xD);
+    if (!runs) return -1;
+    u32 crc = 0;
+    const int used = re4dc_swap_reload_record(em, mram, size, DVD_BUFF, DVD_HALF, runs, kSwapRunsCap, &crc);
+    if (used < 0) {
+        re4dc_log("event swap reload: record %s bytes=%u failed (runs over %u B or read error)\n", em, (unsigned) size,
+                  (unsigned) kSwapRunsCap);
+        Mem_free(runs);
+        return -1;
+    }
+    const unsigned long long t1 = re4dc_swap_reload_now_us();
+    if (!re4dc_event_file_install_direct(evd, size, mram)) {
+        // a failed install may have written part of the region: put the archive back before refusing
+        const int back = re4dc_swap_reload_restore(em, mram, size, runs, (u32) used, crc);
+        re4dc_log("event swap reload: install %s failed, archive restored=%d\n", evd, back);
+        Mem_free(runs);
+        return -1;
+    }
+    *s = SwapReload{mram, aram, size, em, runs, (u32) used, crc};
+    re4dc_log("event swap reload: swap-in %s -> %s bytes=%u runs=%u crc=%08x record_us=%u install_us=%u\n", evd, em,
+              (unsigned) size, (unsigned) used, (unsigned) crc, (unsigned) (t1 - t0), (unsigned) (re4dc_swap_reload_now_us() - t1));
+    return 1;
+}
+#endif
+
+// Exchanges `size` bytes between MRAM and ARAM in 64 KB pieces through the DVD scratch buffers
+// (synchronous DMAs), after letting a running read finish its current piece.
+void MemorySwap(void* mram, u32 aram, u32 size)
+{
+#if RE4DC_CABIN_SOURCE
+    const int cabin_swap = re4dc_cabin_carrier_swap_begin(mram, aram, size);
+    if(cabin_swap<0){re4dc_missing("cabin mutable exchange admission");return;}
+    Re4dcDvdBorrowScope cabin_dvd_borrow;
+#endif
+#if defined(RE4DC_GAME) && RE4DC_EVENT_SWAP_RELOAD
+    if (size <= 0xffffffe0U &&
+#if RE4DC_CABIN_SOURCE
+        !cabin_swap &&
+#endif
+        re4dc_event_file_range(aram, ALIGN32(size))) {
+        if (re4dc_event_swap_reload(mram, aram, size) > 0) {
+            return;
+        }
+        re4dc_event_file_reject_swap();
+    }
+#endif
+#if defined(RE4DC_GAME)
+    // Immutable EVD backing cannot receive the modified MRAM half. Reject
+    // before touching either buffer; this is an explicit remaining dependency.
+    if (size > 0xffffffe0U ||
+#if RE4DC_CABIN_SOURCE
+        (!cabin_swap && re4dc_event_file_range(aram, ALIGN32(size)))
+#else
+        re4dc_event_file_range(aram, ALIGN32(size))
+#endif
+    ) {
+        re4dc_event_file_reject_swap();
+    }
+#endif
+    u8* p;
+    u32 q;
+    u32 rest;
+    u32 n;
+
+    if (Dvd.pCur_queue) {
+        while (Dvd.pCur_queue->chk(0x20)) {
+            Dvd.pCur_queue->Read();
+        }
+    }
+    rest = ALIGN32(size);
+    q = aram;
+    OSReport("MemorySwap Mram:%08x Aram:%08x Size:%08x\n", mram, q, size);
+    p = (u8*) mram;
+    DCFlushRange(mram, size);
+    while (rest) {
+        n = rest;
+        if (n > DVD_HALF) {
+            n = DVD_HALF;
+        }
+        rest -= n;
+        memcpy(DVD_BUFF, p, n);
+        #if RE4DC_CABIN_SOURCE
+        if(cabin_swap && !re4dc_cabin_carrier_swap_scope(cabin_swap,1)){
+            re4dc_cabin_carrier_swap_end(cabin_swap,0,DVD_BUFF);re4dc_missing("cabin exchange read scope");return;
+        }
+        if(Aram.DmaTransReq(1,q,(u32)DVD_BUFF2,n,1)<0 && cabin_swap){
+            re4dc_cabin_carrier_swap_end(cabin_swap,0,DVD_BUFF);re4dc_missing("cabin exchange read submission");return;
+        }
+#else
+        Aram.DmaTransReq(1, q, (u32) DVD_BUFF2, n, 1);
+#endif
+        memcpy(p, DVD_BUFF2, n);
+        p += n;
+        #if RE4DC_CABIN_SOURCE
+        if(cabin_swap && !re4dc_cabin_carrier_swap_scope(cabin_swap,0)){
+            re4dc_cabin_carrier_swap_end(cabin_swap,0,DVD_BUFF);re4dc_missing("cabin exchange write scope");return;
+        }
+        if(Aram.DmaTransReq(0,(u32)DVD_BUFF,q,n,1)<0 && cabin_swap){
+            re4dc_cabin_carrier_swap_end(cabin_swap,0,DVD_BUFF);re4dc_missing("cabin exchange write submission");return;
+        }
+#else
+        Aram.DmaTransReq(0, (u32) DVD_BUFF, q, n, 1);
+#endif
+        q += n;
+    }
+    DCFlushRange(mram, size);
+#if RE4DC_CABIN_SOURCE
+    if(cabin_swap && re4dc_cabin_carrier_swap_end(cabin_swap,1,DVD_BUFF)!=1)
+        re4dc_missing("cabin exchange completion");
+#endif
+}
+
+// Part transfer: copies the read piece from the DVD buffer to its MRAM destination.
+void cDvdQueue::trans2mram(void* buf, u32 addr, u32 size)
+{
+    memcpy((void*) addr, buf, size);
+    mramSize += size;
+    DCFlushRange((void*) addr, size);
+}
+
+// ARQ callback: the queue's MRAM -> ARAM DMA finished (clears busy bit 0x01000000).
+void trans2aram_cb(u32 req)
+{
+    ARQRequest* r = (ARQRequest*) req;
+    cDvdQueue* q = (cDvdQueue*) r->owner;
+
+    q->m_be_flag &= ~0x01000000;
+    q->aramSize += r->length;
+}
+
+// Part transfer: DMAs the read piece from the DVD buffer to its ARAM destination.
+void cDvdQueue::trans2aram(void* buf, u32 addr, u32 size)
+{
+    u32 n = ALIGN32(size);
+
+    DCFlushRange(buf, n);
+    m_be_flag |= 0x01000000;
+    ARQPostRequest(&m_ArqReq, (u32) this, ARQ_TYPE_MRAM_TO_ARAM, 1, (u32) buf, addr, n, trans2aram_cb);
+}
+
+// DVD callback: the queue's read finished (clears 0x02000000); result -3 = cancelled (0x100000),
+// other negatives = read error (0x200000).
+void dvdread_callback(s32 result, DVDFileInfo* fi)
+{
+    cDvdQueue* q = (cDvdQueue*) fi->cb.userData;
+
+    q->m_be_flag &= ~0x02000000;
+    if (result == -3) {
+        q->m_be_flag |= 0x100000;
+    } else if (result != ALIGN32(q->m_DivReadSize)) {
+        q->m_be_flag |= 0x200000;
+    }
+}
+
+// Rno0 == 0: opens the file and reads the 1 KB part header (headered files, and nested headers
+// for type 4 parts) or fakes a one-part header for a plain file; type 3 headers allocate the
+// whole destination up front. Errors go to Rno0 3 (exit).
+void cDvdQueue::readInit()
+{
+    u32 size;
+    void* buf;
+    int heap;
+    DvdHeader* h;
+
+    switch (step) {
+    case 0:
+        memclr_asm(header_buff, sizeof(header_buff));
+        if (fileOpen() == 0) {
+            m_Rno0 = 3;
+            step = 0;
+            m_be_flag |= 0x200000;
+            m_ResultCode = -1;
+            OSReport("DVD: File not found : %s\n", m_Name);
+            break;
+        }
+        if (length == 0) {
+            length = fileGetLength();
+        }
+        setStatus(ST_READ);
+        step++;
+    case 1:
+        pFilehead[m_NestDepth] = (DvdHeader*) &header_buff[m_NestDepth << 10];
+        if (chk(0x80000000) || m_NestDepth != 0) {
+            u32* p;
+            m_be_flag |= 0x20;
+            m_BaseOffset[m_NestDepth] = m_NestDepth ? pFilehead[m_NestDepth - 1]->ofs : m_Offset;
+            p = m_BaseOffset;
+            m_DivReadSize = 0x400;
+            fileReadAsync(&header_buff[m_NestDepth << 10], 0x400, p[m_NestDepth]);
+            step++;
+        } else {
+            pFilehead[m_NestDepth]->type = m_Kind;
+            pFilehead[m_NestDepth]->size = length;
+            pFilehead[m_NestDepth]->ofs = m_Offset;
+            pFilehead[m_NestDepth]->sndType = 0;
+            pFilehead[m_NestDepth]->dest = 0;
+            pFilehead[m_NestDepth][1].type = 0xFFFFFFFF;
+            if (chk(0x6) && m_NestDepth == 0) {
+                step = 3;
+            } else {
+                step = 0xA;
+            }
+        }
+        if (m_NestDepth == 0) {
+            OSReport("DVD: Read File: %s\n", m_Name);
+        }
+        break;
+    case 2:
+        if (chk(0x02000000)) {
+            break;
+        }
+        m_be_flag &= ~0x20;
+        if (chk(0x100000)) {
+            step = 0;
+            m_Rno0 = 3;
+            break;
+        }
+        if (chk(0x6) && m_NestDepth == 0) {
+            step++;
+        } else {
+            step = 0xA;
+        }
+        break;
+    case 3:
+        if (chk(0x80000000)) {
+            size = 0;
+            for (h = (DvdHeader*) header_buff + 1; h->type != 0xFFFFFFFF; h++) {
+                if (h->type == 0) {
+                    size += ALIGN32(h->size);
+                }
+            }
+        } else {
+            size = length;
+            pFilehead[m_NestDepth]->type = 0;
+        }
+        if (chk(0x2)) {
+            heap = MemGetCurrentHeap();
+            if (this->m_HeapNo != heap) {
+                MemSetCurrentHeap(this->m_HeapNo);
+            }
+            buf = mem_alloc(ALIGN32(size), reqfile, reqline, 1, 0xD);
+            MemSetCurrentHeap(heap);
+        } else {
+            heap = MemGetCurrentDbgHeap();
+            if (this->m_HeapNo != heap) {
+                MemSetCurrentDbgHeap(this->m_HeapNo);
+            }
+            buf = Debug_alloc(ALIGN32(size), 1);
+            MemSetCurrentDbgHeap(this->m_HeapNo);
+        }
+        if (buf == 0) {
+            OSReport("DVD: Memory allocate failed\n");
+            m_Rno0 = 3;
+            step = 0;
+            m_be_flag |= 0x200000;
+            m_ResultCode = -3;
+            break;
+        }
+        OSReport("DVD: Mem Alloc: %08x Size:%08x\n", buf, size);
+        pBuff = buf;
+        step = 0xA;
+        break;
+    case 0xA:
+        m_Rno0 = 1;
+        step = 0;
+        if (m_NestDepth == 0) {
+            if (chk(0x10)) {
+                if (chk(0x80000000)) {
+                    size = 0;
+                    for (h = (DvdHeader*) header_buff + 1; h->type != 0xFFFFFFFF; h++) {
+                        if (h->type == 0) {
+                            size += ALIGN32(h->size);
+                        }
+                    }
+                } else {
+                    size = pFilehead[0]->size;
+                }
+                pBuff = (u8*) pBuff - ALIGN32(size);
+            }
+            m_MramAddr = (u32) pBuff;
+            m_AramAddr = aram;
+        }
+        if (chk(0x80000000)) {
+            pFilehead[m_NestDepth]++;
+        }
+        break;
+    }
+}
+
+// Rno0 == 1: walks the header parts: for each part decides the destination (MRAM / ARAM / sound
+// block / explicit address / nested header), reads it in DVD_BUFF sized pieces, transfers each
+// piece (trans2mram / trans2aram / the sound data readers) and records the part address / size
+// in addrTbl / sizeTbl; the end marker sets "all parts done" (0x04000000) and Rno0 3.
+void cDvdQueue::readMain()
+{
+    static void (cDvdQueue::*trans_proc_tbl[])(void*, u32, u32) = {
+        &cDvdQueue::trans2mram, &cDvdQueue::trans2mram, &cDvdQueue::trans2aram, &cDvdQueue::trans2aram
+    };
+    static char* blk_tbl[] = {
+        "CORE", "PL", "WEP", "BGM0", "BGM1", "FOOT", "ROOM", "DOOR",
+        "ENEMY0", "ENEMY1", "ENEMY2", "ENEMY3", "ENEMY4", "ENEMY5"
+    };
+    DvdHeader** ph = &pFilehead[m_NestDepth];
+    int t;
+    int r;
+
+    switch (step) {
+    case 0:
+        switch ((*ph)->type) {
+        case 0xFFFFFFFF:
+            if (m_NestDepth == 0) {
+                m_Rno0 = 3;
+                m_be_flag |= 0x04000000;
+                step = 0;
+            } else {
+                m_NestDepth--;
+                ph[-1]++;
+            }
+            break;
+        case 0xFFFFFFFE:
+            (*ph)++;
+            break;
+        case 4:
+            if (m_NestDepth == 1) {
+                OSReport("DVD: \230A\214\213\203t\203@\203C\203\213\202\314\203l\203X\203g\202\315\202\261\202\352\210\310\217\343\202\305\202\253\202\334\202\271\202\361\n");
+                (*ph)++;
+            } else {
+                m_NestDepth++;
+                m_Rno0 = 0;
+                step = 1;
+            }
+            break;
+        case 0:
+        case 3:
+            m_LeftSize = (*ph)->size;
+            if ((*ph)->dest) {
+                m_TransAddr = (*ph)->dest;
+            } else if ((*ph)->type == 0) {
+                m_TransAddr = m_MramAddr;
+            } else {
+                m_TransAddr = m_AramAddr;
+            }
+#if defined(RE4DC_GAME) && !defined(__PPC__)
+            // Validate the whole part before the first read/transfer, using the
+            // original request owner even for later parts. Sound blocks retain
+            // their separate source allocation and dispatch semantics.
+            const char* owner;
+            unsigned long capacity;
+            if ((*ph)->type == 0 && !re4dc_resident_read_fits((u32) pBuff,
+                    m_TransAddr, (*ph)->size, pG->pl_type != 0, &owner, &capacity)) {
+                OSReport("native %s read REJECTED: request=%u capacity=%u before transfer\n",
+                         owner, (*ph)->size, (u32) capacity);
+                re4dc_missing("asset exceeds selected resident budget");
+                return;
+            }
+#endif
+            addrTbl[m_NestDepth][cnt[m_NestDepth]] = m_TransAddr;
+            m_Offset = m_BaseOffset[m_NestDepth] + (*ph)->ofs;
+            step++;
+            if ((*ph)->type == 0) {
+                OSReport("DVD: Trans MRAM  addr: %08x size: %08x\n", m_TransAddr, m_LeftSize);
+            } else {
+                OSReport("DVD: Trans ARAM  addr: %08x size: %08x\n", m_TransAddr, m_LeftSize);
+            }
+            break;
+        case 1:
+            t = (*ph)->sndType;
+            switch ((*ph)->sndType) {
+            case 8:
+                r = SndEmDataReadCheck((*ph)->sndArg);
+                if (r == -1) {
+                    OSReport("DVD: Snd File not Read!!!\n");
+                    *ph += 2;
+                    return;
+                }
+                (*ph)->sndNo = r;
+                (*ph)[1].sndNo = r;
+                t = r + 8;
+            case 5:
+            case 6:
+                SndMem.blk_mram[t] = Snd.mram_top;
+                Snd.mram_top += ALIGN32((*ph)->size);
+                break;
+            case 3:
+                r = SndBgmDataReadCheck((*ph)->sndArg);
+                if (r == -1) {
+                    OSReport("DVD: Snd File not Read!!!\n");
+                    *ph += 2;
+                    return;
+                }
+                (*ph)->sndNo = r;
+                (*ph)[1].sndNo = r;
+                t = r + 3;
+                Snd.bgm_mram -= ALIGN32((*ph)->size);
+                SndMem.blk_mram[t] = Snd.bgm_mram;
+                break;
+            }
+            m_TransAddr = (u32) SndMem.blk_mram[t];
+            Snd.blk_flag[0] &= ~(1 << t);
+            m_LeftSize = (*ph)->size;
+            m_Offset = m_BaseOffset[m_NestDepth] + (*ph)->ofs;
+            step++;
+            OSReport("DVD: Trans MRAM Snddata  addr: %08x size: %08x %s\n", m_TransAddr, m_LeftSize, blk_tbl[t]);
+            RE4DC_GCA_BANK_BEGIN(this,t,1,(*ph)->size);
+            break;
+        case 2:
+            t = (*ph)->sndType;
+            switch ((*ph)->sndType) {
+            case 8:
+                t = (*ph)->sndNo + 8;
+            case 5:
+            case 6:
+                SndMem.blk_aram[t] = Snd.aram_base_addr;
+                Snd.aram_base_addr += ALIGN32((*ph)->size);
+                break;
+            case 3:
+                t = (*ph)->sndNo + 3;
+                Snd.aram_base_addr_bgm -= ALIGN32((*ph)->size);
+                SndMem.blk_aram[t] = Snd.aram_base_addr_bgm;
+                break;
+            case 0:
+                SndMem.blk_aram[0] = 0x4100;
+                break;
+            case 1:
+                SndMem.blk_aram[1] = 0x44100;
+                break;
+            case 2:
+                SndMem.blk_aram[2] = 0x174100;
+                break;
+            case 7:
+                SndMem.blk_aram[7] = 0x1B4100;
+                break;
+            }
+            m_TransAddr = SndMem.blk_aram[t];
+            m_LeftSize = (*ph)->size;
+            m_Offset = m_BaseOffset[m_NestDepth] + (*ph)->ofs;
+            step++;
+            OSReport("DVD: Trans ARAM Snddata  addr: %08x size: %08x %s\n", m_TransAddr, m_LeftSize, blk_tbl[t]);
+            UseAramSize[t] = (m_LeftSize + 0x1F) / 0x20 * 0x20;
+            RE4DC_GCA_BANK_BEGIN(this,t,2,(*ph)->size);
+            break;
+        }
+        break;
+    case 1:
+        m_Counter = OSGetTick();
+        m_be_flag |= 0x20;
+        DVD_BORROW_TAKE(m_LeftSize);
+        m_DivReadSize = m_LeftSize > DVD_PIECE ? DVD_PIECE : m_LeftSize;
+        RE4DC_SND_PAD_READ((*ph)->type, m_TransAddr, m_DivReadSize, fileReadAsync(DVD_STAGE, m_DivReadSize, m_Offset));
+        step++;
+        break;
+    case 2:
+        if (chk(0x02000000)) {
+            break;
+        }
+        if (chk(0x100000)) {
+            DVD_BORROW_GIVE();
+            step = 0;
+            m_Rno0 = 3;
+            break;
+        }
+        if (chk(0x200000)) {
+            OSReport("DVD: Read Error!!!\n");
+            m_be_flag &= ~0x200020;
+            step--;
+            break;
+        }
+        RE4DC_GCA_BANK_PIECE(this,(*ph)->type,(*ph)->size-m_LeftSize,DVD_STAGE,m_DivReadSize);
+        (this->*trans_proc_tbl[(*ph)->type])(DVD_STAGE, m_TransAddr, m_DivReadSize);
+        step++;
+        m_be_flag &= ~0x20;
+        break;
+    case 3:
+        if (chk(0x01000000)) {
+            break;
+        }
+        m_LeftSize -= m_DivReadSize;
+        m_Offset += m_DivReadSize;
+        m_TransAddr += m_DivReadSize;
+        if (m_LeftSize <= 0) {
+            DVD_BORROW_GIVE();
+            RE4DC_GCA_BANK_END(this,(*ph)->type);
+            switch ((*ph)->type) {
+            case 2:
+                SndBlkInit((*ph)->sndType, (*ph)->sndArg, (*ph)->sndNo);
+                break;
+            case 0:
+            case 3:
+                if ((*ph)->dest == 0) {
+                    if ((*ph)->type == 0) {
+                        m_MramAddr += ALIGN32((*ph)->size);
+                    } else {
+                        m_AramAddr += ALIGN32((*ph)->size);
+                    }
+                }
+                sizeTbl[m_NestDepth][cnt[m_NestDepth]] = (*ph)->size;
+                break;
+            }
+            (*ph)++;
+            step = 0;
+            cnt[m_NestDepth]++;
+        } else {
+            step = 1;
+        }
+        break;
+    }
+}
+
+// Rno0 == 2: waits for the cancelled DVD command to return, then exit.
+void cDvdQueue::readCancelWait()
+{
+    if (chk(0x100000)) {
+        m_Rno0 = 3;
+    }
+}
+
+// Rno0 == 3: closes the file, frees the destination on a cancelled / failed allocating read,
+// logs the cancel, marks the slot finished (0x400000).
+void cDvdQueue::readExit()
+{
+    fileClose();
+    if (chk(0x04000000)) {
+        setStatus(ST_COMPLETE);
+        OSReport("DVD: Read Ok ");
+    } else if (chk(0x100000)) {
+        setStatus(ST_CANCEL);
+        OSReport("DVD: Read Cancel: %s ", m_Name);
+    } else if (chk(0x200000)) {
+        setStatus(ST_ERROR);
+        OSReport("DVD: Read Error : %s\n", m_Name);
+    }
+    m_be_flag |= 0x400000;
+}
+
+// One step of the queue's routine (Rno0 table); 1 while the read is still in progress.
+#if defined(RE4DC_GAME) && !defined(__PPC__) && defined(RE4DC_IO_PROBE) && RE4DC_IO_PROBE
+extern "C" int re4dc_dvdhold(void);   // platform/dvd.cpp: test-only equalized-door hold
+#endif
+int cDvdQueue::Read()
+{
+#if defined(RE4DC_GAME) && !defined(__PPC__) && defined(RE4DC_IO_PROBE) && RE4DC_IO_PROBE
+    // Gate only a request's start: holding the steps of a read in flight delays its completion
+    // to the next read's target frame (+1 frame per request in the equalised arm).
+    if (m_Rno0 == 0 && step == 0 && re4dc_dvdhold()) return 1;   // held: still pending, as a contended step
+#endif
+#if defined(RE4DC_GAME) && !defined(__PPC__)
+    void* native_step = re4dc_dvd_step_begin();
+    if (!native_step) return 1;
+#endif
+    static void (cDvdQueue::*func_tbl[])() = {
+        &cDvdQueue::readInit, &cDvdQueue::readMain, &cDvdQueue::readCancelWait, &cDvdQueue::readExit
+    };
+    int ret = 1;
+    int pc = 1;
+
+    if ((pG->System_flg & 0x20000) == 0) {
+        pc = 0;
+    }
+    if (pcMode) {
+        pG->System_flg |= 0x20000;
+    } else {
+        pG->System_flg &= ~0x20000;
+    }
+    (this->*func_tbl[m_Rno0])();
+    if (pc) {
+        pG->System_flg |= 0x20000;
+    } else {
+        pG->System_flg &= ~0x20000;
+    }
+    if (chk(0x400000)) {
+        ret = 0;
+    } else if (!chk(1)) {
+        ret = 0;
+    }
+#if defined(RE4DC_GAME) && !defined(__PPC__)
+    re4dc_dvd_step_end(native_step);
+#endif
+    return ret;
+}
+
+// Fills the slot from the DvdReqWork of the current request: entry number (table or path),
+// name, destinations, priority, and the flag bits from `mode` (sync, interrupt task, headered,
+// heap, keep).
+void cDvdQueue::Initialize()
+{
+    DvdReq* w = &DvdReqWork;
+    char buf[0x40];
+    int hed;
+    int pc;
+
+    if (w->fileNo != 0xFFFF) {
+        entrynum = FileTbl[w->fileNo].entrynum;
+        sprintf(m_Name, "%s", FileTbl[w->fileNo].name);
+    } else {
+        entrynum = DVDConvertPathToEntrynum(w->name);
+        sprintf(m_Name, "%s", w->name);
+    }
+    if (pG->System_flg & 0x20000) {
+        sprintf(buf, "d:\\bio4/data/%s", m_Name);
+        sprintf(m_Name, "%s", buf);
+    }
+    m_FileNo = w->fileNo;
+    pBuff = w->dst;
+    aram = w->aram;
+    m_Offset = w->ofs;
+    length = w->length;
+    m_Prio = w->prio;
+    hed = w->mode & 0x8;
+    if (hed) {
+        hed = 3;
+    }
+    m_Kind = hed;
+    if (w->mode & 0x1) {
+        m_be_flag |= 0x40000000;
+    } else if (w->mode & 0x100) {
+        m_be_flag |= 0x100;
+    }
+    if (w->mode & 0x8000) {
+        m_be_flag |= 0x80000000;
+    }
+    if (w->mode & 0x4) {
+        m_HeapNo = MemGetCurrentHeap();
+        m_be_flag |= 0x2;
+    } else if (w->mode & 0x2) {
+        m_HeapNo = MemGetCurrentDbgHeap();
+        m_be_flag |= 0x4;
+    }
+    if (w->mode & 0x20) {
+        m_be_flag |= 0x10;
+    }
+    if (w->mode & 0x40) {
+        m_be_flag |= 0x20000000;
+    }
+    sprintf(reqfile, "%s", w->file);
+    reqline = w->line;
+    pc = 1;
+    if ((pGS->System_flg & 0x20000) == 0) {
+        pc = 0;
+    }
+    pcMode = pc;
+}
+
+// Inserts the slot into the pending list ordered by priority (higher first); returns its
+// request number.
+int cDvdQueue::LinkQueue()
+{
+    cDvdQueue* p;
+    cDvdQueue* n;
+
+    if (Dvd.pQueue_list == 0) {
+        Dvd.pQueue_list = this;
+        m_Next = 0;
+    } else {
+        p = Dvd.pQueue_list;
+        for (;;) {
+            if (p == Dvd.pQueue_list) {
+                if (m_Prio < p->m_Prio) {
+                    m_Next = p;
+                    Dvd.pQueue_list = this;
+                    break;
+                }
+            }
+            n = p->m_Next;
+            if (n == 0) {
+                p->m_Next = this;
+                m_Next = 0;
+                break;
+            }
+            if (m_Prio < n->m_Prio) {
+                m_Next = n;
+                p->m_Next = this;
+                break;
+            }
+            p = n;
+        }
+    }
+    setStatus(ST_PUSH);
+    return m_Id;
+}
+
+// Frees the slot.
+void cDvdQueue::PushQueue()
+{
+    m_be_flag &= ~1;
+}
+
+// Frees the MRAM the slot allocated for a read that failed / was cancelled.
+void cDvdQueue::ErrMemFree()
+{
+    if (chk(0x6)) {
+        void* p = pBuff;
+        if (p) {
+            if (chk(0x2)) {
+                MemFree(p);
+            } else {
+                Debug_free(p);
+            }
+        }
+    }
+}
+
+// Opens the file by entry number; 0 when it is not on the disc.
+int cDvdQueue::fileOpen()
+{
+    int ret = 1;
+
+    if (entrynum == -1) {
+        ret = 0;
+    } else {
+        DVDFastOpen(entrynum, &fileInfo);
+    }
+    return ret;
+}
+
+// The open file's length.
+int cDvdQueue::fileGetLength()
+{
+    return fileInfo.length;
+}
+
+// Starts an asynchronous read of `size` bytes at `ofs` into `buf` (busy bit 0x02000000).
+int cDvdQueue::fileReadAsync(void* buf, u32 size, u32 ofs)
+{
+    fileInfo.cb.userData = this;
+    m_be_flag |= 0x02000000;
+    return DVDReadAsyncPrio(&fileInfo, buf, ALIGN32(size), ofs, dvdread_callback, 2);
+}
+
+// Closes the file.
+int cDvdQueue::fileClose()
+{
+    int ret = 0;
+
+    if (entrynum != -1) {
+        DVDClose(&fileInfo);
+        ret = 1;
+    }
+    return ret;
+}
+
+// Queues an ARAM DMA (type 0 MRAM -> ARAM, 1 ARAM -> MRAM) of `len` bytes; wait 1 runs it now
+// and blocks, else it is appended to the list. Returns the request slot, -1 when full.
+int cAram::DmaTransReq(int type, u32 src, u32 dst, u32 len, int wait)
+{
+#if defined(RE4DC_GAME) && !RE4DC_CABIN_SOURCE
+    if (len > 0xffffffe0U || re4dc_event_file_range(type == 0 ? dst : src, ALIGN32(len))) {
+        OSReport("ARAM DMA rejected: immutable EVD range; use source unit installation\n");
+        return -1;
+    }
+#endif
+    int no;
+    AramReq* r;
+    AramReq* p;
+
+    r = pullAramQueue(&no);
+    if (r == 0) {
+        OSReport("No ARAM Queue\n");
+        return -1;
+    }
+#if RE4DC_CABIN_SOURCE
+    const int cabin_dma = len<=0xffffffe0U ? re4dc_cabin_carrier_dma_admit(r,type,src,dst,ALIGN32(len)) : -1;
+    if(cabin_dma<0 || (!cabin_dma && re4dc_event_file_range(type==0?dst:src,ALIGN32(len)))){
+        r->be_flag=0;OSReport("ARAM DMA rejected: no current mutable EVD owner\n");return -1;
+    }
+#endif
+#if RE4DC_CABIN_SOURCE
+    if(cabin_dma && wait && pCur){
+        if(re4dc_cabin_carrier_dma_release(r,1)<0){re4dc_missing("cabin synchronous DMA admission");return -1;}
+        r->be_flag=0;return -1;
+    }
+#endif
+    r->type = type;
+    r->src = src;
+    r->dst = dst;
+    r->len = len;
+    if (wait) {
+        pCur = r;
+        DmaTrans(r, 1);
+#if RE4DC_CABIN_SOURCE
+        // DmaTrans is void and its diagnostic may return. An owned synchronous
+        // request succeeds only after its source slot and owner lease retire.
+        if(cabin_dma && (r->be_flag || re4dc_cabin_carrier_dma_owned(r)))return -1;
+#endif
+    } else {
+        if (pList == 0) {
+            pList = r;
+            r->next = 0;
+        } else {
+            for (p = pList; p->next; p = p->next) {}
+            p->next = r;
+            r->next = 0;
+        }
+    }
+    return no;
+}
+
+// A free ARAM request slot (marked in use) and its index.
+AramReq* cAram::pullAramQueue(int* no)
+{
+    int i;
+    AramReq* r;
+
+    for (i = 0; i < 16; i++) {
+        if (AramQueue[i].be_flag == 0) {
+            r = &AramQueue[i];
+            memclr_asm(r, sizeof(AramReq));
+            r->be_flag |= 1;
+            *no = i;
+            return r;
+        }
+    }
+    return 0;
+}
+
+// ARQ callback: marks the request done and frees the current pointer.
+void aram_cb(u32 req)
+{
+    AramReq* r = (AramReq*) ((ARQRequest*) req)->owner;
+
+    r->be_flag |= 0x04000000;
+    Aram.pCur = 0;
+}
+
+// Posts the request to the ARQ; with wait spins until done and frees the slot.
+void cAram::DmaTrans(AramReq* r, int wait)
+{
+    r->len = ALIGN32(r->len);
+    DCFlushRange((void*) (r->type == 0 ? r->src : r->dst), r->len);
+#if RE4DC_CABIN_SOURCE
+    const int cabin_copy=re4dc_cabin_carrier_dma_copy(r,r->type,r->src,r->dst,r->len);
+    if(cabin_copy<0){re4dc_missing("cabin DMA copy failed");return;}
+    if(cabin_copy){
+        const void* completed=re4dc_cabin_carrier_dma_callback((unsigned)cabin_copy);
+        if(completed!=r){re4dc_missing("cabin DMA callback generation");return;}
+        if(pCur!=r){re4dc_missing("cabin DMA source queue ownership");return;}
+        ARQRequest cabin_request={};cabin_request.owner=(u32)r;
+        aram_cb((u32)&cabin_request);
+    }else
+#endif
+    ARQPostRequest(&ArqReq, (u32) r, r->type, 1, r->src, r->dst, r->len, aram_cb);
+    if (wait & 1) {
+        while (r->chk(0x04000000) == 0) {}
+#if RE4DC_CABIN_SOURCE
+        if(re4dc_cabin_carrier_dma_release(r,0)<0){re4dc_missing("cabin DMA consume");return;}
+#endif
+        r->be_flag = 0;
+    }
+}
+
+// 1 when request `no` finished (the slot is freed).
+int cAram::TransCheck(int no)
+{
+    AramReq* r = &AramQueue[no];
+
+    if (r->be_flag == 0 || r->chk(0x04000000) == 1) {
+#if RE4DC_CABIN_SOURCE
+        if(re4dc_cabin_carrier_dma_release(r,0)<0){re4dc_missing("cabin DMA check consume");return 0;}
+#endif
+        r->be_flag = 0;
+        return 1;
+    }
+    return 0;
+}
+
+// Removes pending request `no` from the list (the running one cannot be cancelled: 1).
+int cAram::DmaCancel(int no)
+{
+    AramReq* p;
+    int ret = 0;
+
+    if (pCur == &AramQueue[no]) {
+        while (TransCheck(no) == 0) {}
+        return 1;
+    }
+#if RE4DC_CABIN_SOURCE
+    if(pList==&AramQueue[no] && re4dc_cabin_carrier_dma_owned(pList)){
+        if(re4dc_cabin_carrier_dma_release(pList,1)<0){re4dc_missing("cabin DMA head cancellation");return 0;}
+        AramReq* old=pList;pList=old->next;old->clear();return 1;
+    }
+#endif
+    if (pList) {
+        for (p = pList; p->next; p = p->next) {
+            if (p->next == &AramQueue[no]) {
+#if RE4DC_CABIN_SOURCE
+                if(re4dc_cabin_carrier_dma_release(p->next,1)<0){re4dc_missing("cabin DMA cancellation");return 0;}
+#endif
+                p->next = p->next->next;
+                (&AramQueue[no])->clear();
+                ret = 1;
+                break;
+            }
+        }
+    }
+    return ret;
+}
+
+// Drops every queued request and flushes the ARQ.
+void cAram::DmaCancelAll()
+{
+    int i;
+
+    if (pCur) {
+        for (i = 0; i < 16; i++) {
+            if (pCur == &AramQueue[i]) {
+                while (TransCheck(i) == 0) {}
+                break;
+            }
+        }
+    }
+    while (pList) {
+#if RE4DC_CABIN_SOURCE
+        if(re4dc_cabin_carrier_dma_release(pList,1)<0){re4dc_missing("cabin DMA cancel all");return;}
+#endif
+        pList->be_flag = 0;
+        pList = pList->next;
+    }
+    ARQFlushQueue();
+}
+
+// Boot: resolves the file table entry numbers, resets the queues, reads the size table and
+// records the memory above the FST.
+void cDvd::Init()
+{
+#if RE4DC_CABIN_SOURCE
+    if(!re4dc_cabin_carriers_reset()){re4dc_missing("cabin carrier reader before DVD reset");return;}
+#endif
+    u32 size;
+    u32 fst;
+
+    ADXGC_SetupDvdFs(0);
+    FileTblExistCheck();
+    memclr_asm(this, sizeof(cDvd));
+    memclr_asm(&Aram, sizeof(cAram));
+    ReadID = 1;
+    OSReport("FST Address = 0x%8x\n", DVDGetFSTLocation());
+    size = OSGetConsoleSimulatedMemSize();
+    fst = (u32) DVDGetFSTLocation() - 0x80000000;
+    FstSize = size - fst;
+}
+
+#define DVD_READ_N(name, dst, a, b, c, mode) DvdReadN(name, dst, a, b, c, mode, __FILE__, __LINE__)
+
+// Loads the file size table (used by FileExistCheck) once its read completes.
+#line 98 "D:/Bio4/Prog/dvd.cpp"
+void cDvd::SizeTableRead()
+{
+    int req = DVD_READ_N("etc/sizetbl.dat", 0, 0, 0, 0, 5);
+    int r = Dvd.ReadCheck(req, 0, 0, &pSizeTbl);
+
+    if (req < 0 || r < 0) {
+        pSizeTbl = 0;
+    }
+}
+
+// Task entry: the DVD read pump.
+void DvdReadProc()
+{
+    Dvd.ReadProc();
+}
+
+// Read pump: drives the current request until it finishes (readProcMain) and reports errors;
+// then the slot is released unless kept.
+void cDvd::ReadProc()
+{
+    cDvdQueue* q = pCur_queue;
+    int sync = 1;
+    int intr = 1;
+
+    q->startTick = OSGetTick();
+    readProcMain(q);
+#if defined(RE4DC_GAME) && !defined(__PPC__)
+    {
+    Re4dcDvdBorrowScope native_completion;
+#endif
+#if defined(RE4DC_GAME) && !defined(__PPC__)
+    // Native I/O may let a suspended source request finish while blockRead
+    // borrows the pump. Its completion does not own the borrower's pointer.
+    if (pCur_queue == q) pCur_queue = 0;
+#else
+    pCur_queue = 0;
+#endif
+    sync = q->chk(0x40000000);
+    intr = q->chk(0x100);
+    OSReport(" %d\n", OSTicksToMilliseconds(OSGetTick() - q->startTick));
+    if (q->chk(0x20000000) == 1) {
+        q->PushQueue();
+    } else {
+        q->m_be_flag |= 0x800;
+    }
+#if defined(RE4DC_GAME) && !defined(__PPC__)
+    } // publish completion before releasing the borrowed source pump
+#endif
+    if (sync == 0) {
+        if (intr == 1) {
+            iTaskExit();
+        } else {
+            TaskExit();
+        }
+    }
+}
+
+// Steps request `q` until it is done, running the disc error check when the read fails.
+void cDvd::readProcMain(cDvdQueue* q)
+{
+    while (q->Read() == 1) {
+        if (!q->chk(0x40000000)) {
+            if (!q->chk(0x100)) {
+                TaskSleep(1);
+            }
+        } else {
+            ErrCheck(-1, 0);
+        }
+    }
+}
+
+// Turns pending request `no` into a blocking read: pulls it from the current / pending list and
+// runs blockRead on it (a unit needs its data now).
+void cDvd::ReadNblk2Blk(int no)
+{
+    cDvdQueue* q = getQueuePtr(no);
+    cDvdQueue* p;
+
+    if (q == 0) {
+        return;
+    }
+    switch (q->getStatus()) {
+    case ST_READ:
+        q->m_be_flag |= 0x40000000;
+        if (q->chk(0x100) == 1) {
+            iTaskKill();
+        } else {
+            TaskKill(3);
+        }
+        readProcMain(q);
+        q->m_be_flag |= 0x800;
+        pCur_queue = 0;
+        OSReport(" %d\n", OSTicksToMilliseconds(OSGetTick() - q->startTick));
+        break;
+    case ST_PUSH:
+        q->m_be_flag |= 0x40000000;
+        if (q == pCur_queue) {
+            pCur_queue = 0;
+            if (q->chk(0x100) == 1) {
+                iTaskKill();
+            } else {
+                TaskKill(3);
+            }
+        } else if (q == pQueue_list) {
+            pQueue_list = q->m_Next;
+        } else {
+            for (p = pQueue_list; p->m_Next != q; p = p->m_Next) {}
+            p->m_Next = q->m_Next;
+        }
+        blockRead(q);
+        break;
+    }
+}
+
+// Resolves every FileTbl name to its disc entry number (-1 when absent).
+void cDvd::FileTblExistCheck()
+{
+    int i;
+
+    for (i = 0; i < sizeof(FileTbl) / sizeof(FileTbl[0]); i++) {
+        FileTbl[i].entrynum = DVDConvertPathToEntrynum(FileTbl[i].name);
+    }
+}
+
+// Entry number of `name` (and its length in *pLength); negative when not on the disc.
+int cDvd::FileExistCheck(const char* name, u32* pLength)
+{
+    DVDFileInfo fi;
+    int ret;
+
+    if (pG->System_flg & 0x20000) {
+        ret = -1;
+    } else {
+        ret = DVDConvertPathToEntrynum(name);
+        if (pLength && ret != -1) {
+            DVDFastOpen(ret, &fi);
+            *pLength = fi.length;
+            DVDClose(&fi);
+        }
+    }
+    return ret;
+}
+
+// Creates a queue slot for the pending DvdReqWork: synchronous requests are read to completion
+// here (blockRead), others are linked into the pending list. Returns the request number, -2
+// when no slot is free.
+int cDvd::ReadReq()
+{
+    cDvdQueue* q = pullReadQueue();
+    u8 no;
+
+    if (q == 0) {
+        return -2;
+    }
+    q->Initialize();
+    if (q->chk(0x40000000) == 1) {
+        no = q->m_Id;
+        blockRead(q);
+        return no;
+    }
+    return q->LinkQueue();
+}
+
+// Runs request `q` to completion right now (a running request finishes its piece first and is
+// resumed afterwards).
+void cDvd::blockRead(cDvdQueue* q)
+{
+#if defined(RE4DC_GAME) && !defined(__PPC__)
+    // Preserve the existing source borrow, including shared nested headers,
+    // across yielding KOS reads. Other source pumps wait at the same guard.
+    Re4dcDvdBorrowScope native_borrow;
+#endif
+    cDvdQueue* save = 0;
+#if defined(RE4DC_GAME) && !defined(__PPC__)
+    unsigned save_id = 0;
+#endif
+
+    if (pCur_queue) {
+#if defined(RE4DC_GAME) && !defined(__PPC__)
+        save = pCur_queue;
+        save_id = save->m_Id;
+        while (save->chk(0x20) == 1) {
+            save->Read();
+        }
+#else
+        while (pCur_queue->chk(0x20) == 1) {
+            pCur_queue->Read();
+        }
+        save = pCur_queue;
+#endif
+        memcpy(header_save, header_buff, sizeof(header_buff));
+        memcpy(pFilehead_save, pFilehead, sizeof(pFilehead));
+    }
+    pCur_queue = q;
+    ReadProc();
+#if defined(RE4DC_GAME) && !defined(__PPC__)
+    // A saved slot can complete (and be recycled) during yielding native I/O.
+    // Restore only the same still-live, unpublished request. Resurrecting a
+    // completed slot strands the next request in it with no DVD task owner.
+    if (save && (save->m_Id != save_id || !save->chk(1) || save->chk(0x800))) {
+        OSReport("native DVD borrow: retired saved request=%u current=%u flags=%08x\n",
+                 save_id, save->m_Id, save->m_be_flag);
+        save = 0;
+    }
+#endif
+    if (save) {
+        pCur_queue = save;
+        memcpy(header_buff, header_save, sizeof(header_buff));
+        memcpy(pFilehead, pFilehead_save, sizeof(pFilehead));
+    }
+}
+
+// Per-frame: when idle, starts the highest-priority pending request (interrupt-task requests get
+// their own task), then the disc error check.
+void cDvd::Watcher()
+{
+    if (pCur_queue == 0 && pQueue_list) {
+        bool ok;
+        if (pQueue_list->chk(0x100) == 1) {
+            ok = iTaskExec(DvdReadProc);
+        } else {
+            ok = TaskExec(3, DvdReadProc, 0);
+        }
+        if (ok) {
+            pCur_queue = pQueue_list;
+            pQueue_list = pQueue_list->m_Next;
+        }
+    }
+    if (Aram.pCur == 0 && Aram.pList) {
+        AramReq* r = Aram.pList;
+        Aram.pCur = r;
+        Aram.pList = r->next;
+        Aram.DmaTrans(r, 0);
+    }
+    ErrCheck(-1, 0);
+    queueStatusDisp();
+    DiscReadInfo();
+}
+
+// DVD callback of a cancelled read.
+void readcancel_cb(s32 result, DVDCommandBlock* cb)
+{
+    cDvdQueue* q = (cDvdQueue*) cb->userData;
+
+    q->m_be_flag |= 0x100000;
+}
+
+// Cancels request `no`: pending ones are dropped, the running one gets DVDCancelAsync and waits
+// (Rno0 2); mode 0x40 keeps the slot for a ReadCheck. Returns 1 when something was cancelled.
+int cDvd::ReadCancel(int no, int mode)
+{
+    cDvdQueue* q;
+    cDvdQueue* p;
+    char* n;
+    int ret = 0;
+
+    q = getQueuePtr(no);
+    if (q == 0) {
+        ret = -2;
+    } else if ((q->m_be_flag & 0x70000) == 0) {
+        if (q == pCur_queue) {
+            q->m_be_flag |= 0x100000;
+            if (mode == 0x40) {
+                q->m_be_flag |= 0x20000000;
+            }
+            q->m_Rno0 = 3;
+            n = q->m_Name;
+        } else {
+            if (q == pQueue_list) {
+                pQueue_list = q->m_Next;
+                n = q->m_Name;
+            } else {
+                n = q->m_Name;
+                for (p = pQueue_list; p->m_Next != q; p = p->m_Next) {}
+                p->m_Next = q->m_Next;
+            }
+            if (mode == 0x40) {
+                q->PushQueue();
+            } else {
+                q->setStatus(ST_CANCEL);
+            }
+        }
+        OSReport("DVD: Read Cancel: %s\n", n);
+        ret = 0;
+    } else if (q->getStatus() == ST_READ) {
+        q->fileInfo.cb.userData = q;
+        DVDCancelAsync(&q->fileInfo.cb, readcancel_cb);
+        if (mode == 0x40) {
+            q->m_be_flag |= 0x20000000;
+        }
+        q->m_Rno0 = 2;
+    } else {
+        ret = -1;
+    }
+    return ret;
+}
+
+// Cancels every request and the running DVD command.
+void cDvd::ReadCancelAll()
+{
+    if (pCur_queue) {
+        DVDCancelAll();
+        if (pCur_queue->chk(0x100) == 1) {
+            iTaskKill();
+        } else {
+            TaskKill(3);
+        }
+    }
+    memclr_asm(DvdQueue, sizeof(DvdQueue));
+    pCur_queue = 0;
+    pQueue_list = 0;
+}
+
+// A free queue slot marked in use with a fresh request number (1..255, never 0); NULL when the
+// 16 are busy.
+cDvdQueue* cDvd::pullReadQueue()
+{
+    int i;
+    cDvdQueue* q;
+
+    for (i = 0; i < 16; i++) {
+        q = &DvdQueue[i];
+        if (q->chk(1) == 0) {
+            memclr_asm(q, sizeof(cDvdQueue));
+            q->m_be_flag |= 1;
+            q->m_Id = ReadID++;
+            if (ReadID == 0) {
+                ReadID = 1;
+            }
+            return q;
+        }
+    }
+    return 0;
+}
+
+// Polls request `req`: 1 when done (result word / total size / first destination through the
+// pointers, the slot released unless kept), 0 while reading, negative on cancel / error.
+int cDvd::ReadCheck(int req, int* result, int* size, void** addr)
+{
+    DvdReadInfo info;
+
+#if defined(__PPC__)
+    if (readCheckMain(req, &info) == 1) {
+#else
+    // The GameCube build returns readCheckMain's value through r3 without a
+    // return statement; say so explicitly for the Dreamcast compiler.
+    int ret = readCheckMain(req, &info);
+    if (ret == 1) {
+#endif
+        if (result) {
+            *result = info.mramSize;
+        }
+        if (size) {
+            *size = info.aramSize;
+        }
+        if (addr) {
+            *addr = (void*) info.addr[0][0];
+        }
+    }
+#if !defined(__PPC__)
+    return ret;
+#endif
+}
+
+// Poll variant used by read.cpp that also fills a DvdReadInfo (see the header note).
+int cDvd::ReadCheck(int req)
+{
+    DvdReadInfo* info;
+
+#if !defined(__PPC__)
+    // The GameCube build reads the caller's second argument register here
+    // (ReadCheckInfo is an alias of this function); give the plain poll a
+    // scratch record and see ReadCheckInfo below.
+    DvdReadInfo scratch;
+    info = &scratch;
+#endif
+    return readCheckMain(req, info);
+}
+
+#if !defined(__PPC__)
+int cDvd::ReadCheckInfo(int req, DvdReadInfo* info)
+{
+    return readCheckMain(req, info);
+}
+#endif
+
+// The poll: by slot status (READ pending, COMPLETE copies the part address / size tables and
+// releases, CANCEL / ERROR release with a negative result).
+int cDvd::readCheckMain(int req, DvdReadInfo* info)
+{
+    cDvdQueue* q;
+    int ret = 0;
+
+    if (req >= 0) {
+        q = getQueuePtr(req);
+        if (q != 0) {
+            switch (q->getStatus()) {
+            case ST_READ:
+                break;
+            case ST_COMPLETE:
+                if (q->chk(0x800) == 1) {
+                    if (info) {
+                        memcpy(info->addr, q->addrTbl, sizeof(info->addr));
+                        memcpy(info->size, q->sizeTbl, sizeof(info->size));
+                        info->mramSize = q->mramSize;
+                        info->aramSize = q->aramSize;
+                    }
+                    ret = 1;
+                    q->PushQueue();
+                }
+                break;
+            case ST_CANCEL:
+                if (q->chk(0x800) == 1) {
+                    ret = -4;
+                    q->ErrMemFree();
+                    q->PushQueue();
+                }
+                break;
+            case ST_ERROR:
+                if (q->chk(0x800) == 1) {
+                    ret = q->m_ResultCode;
+                    q->ErrMemFree();
+                    q->PushQueue();
+                }
+                break;
+            }
+        } else {
+            ret = -5;
+        }
+    } else {
+        ret = req;
+    }
+    return ret;
+}
+
+// The slot with request number `no`; NULL when none.
+cDvdQueue* cDvd::getQueuePtr(u8 no)
+{
+    int i;
+
+    for (i = 0; i < 16; i++) {
+        if (DvdQueue[i].m_Id == no) {
+            return &DvdQueue[i];
+        }
+    }
+    return 0;
+}
+
+static const GXColor BkBlack = {0, 0, 0, 0};
+
+// The disc error handler: polls the drive state and, for cover open / no disc / wrong disc /
+// retry / fatal, freezes the game and shows the system message (RomFontMessage or the message
+// system when available) until the state clears; handles the disc 1 / 2 change (DiscChange).
+// Returns 1 when an error screen was shown.
+int cDvd::ErrCheck(int disc, int flag)
+{
+    int cont = 1;
+    int discNo = GetDiscNo();
+    int shown = 0;
+    u8** pMes = MesData.ptr;
+    SndPlayWork* pStr = Snd.str_work;
+    int paused = 0;
+    int msg;
+    int stat;
+    SndPlayWork* str;
+
+    do {
+        stat = DVDGetDriveStatus();
+        msg = -1;
+        m_ErrCode = stat;
+        switch (stat) {
+        case DVD_STATE_BUSY:
+            if (flag == 0) {
+                cont = 0;
+            } else {
+                msg = 0;
+            }
+            break;
+        case DVD_STATE_END:
+            if (discChanged == 1) {
+                discChanged = stat;
+            }
+            cont = 0;
+            break;
+        case DVD_STATE_FATAL_ERROR:
+            msg = 1;
+            break;
+        case DVD_STATE_COVER_OPEN:
+            msg = 2;
+            break;
+        case DVD_STATE_NO_DISK:
+            msg = 3;
+            break;
+        case DVD_STATE_WRONG_DISK:
+            msg = 4;
+            break;
+        case DVD_STATE_RETRY:
+            msg = 5;
+            break;
+        case DVD_STATE_MOTOR_STOPPED:
+            msg = 6;
+            break;
+        case DVD_STATE_PAUSING:
+            break;
+        }
+        // One shared body (goto) instead of two identical arms: the duplicated `li r30,-1;
+        // li r27,0` that jump2 would cross-jump later still counts at global-alloc time and
+        // puts pMes/pStr (3 refs each, live around the loop) into different priority buckets.
+        if (pG->System_flg & 0x8000) {
+            goto stop;
+        } else if (pG->System_flg & 0x200) {
+        stop:
+            msg = -1;
+            cont = 0;
+        }
+        if (msg != -1) {
+            BitOff(pG->System_flg, 0x400);
+            if (shown == 0) {
+                if (pG->System_flg & 0x40000) {
+                    paused = 1;
+                }
+                PADControlMotor(0, 2);
+                if (Sofdec.isPlay()) {
+                    Sofdec.PlayPause(1);
+                }
+                if (pG->IsMessageInit == 1) {
+                    pMes[4] = (u8*) (pG->pArc->ofs_6C + (u32) pG->pArc);
+                    cMes.setLayout(0xF, LAYOUT_SYSTEM);
+                }
+                systemVISetBlack(0);
+                GXSetCopyClear(BkBlack, 0xFFFFFF);
+                GXCopyDisp(pCurrent_buff, 1);
+                ScreenReSize(0x200, 0x1C0);
+                str = pStr;
+                do {
+                    if (str->used == 1 && str->blk == 1) {
+                        if (SndStrStatusCk(str->id, 0x10)) {
+                            SndStrReq(str->id, 8, 0, 0);
+                        }
+                    }
+                } while (++str <= &pStr[3]);
+                shown = 1;
+            }
+            Render_before();
+            PadRead();
+            DiscReadInfo();
+            if (msg != 0) {
+                if (pG->IsMessageInit == 1) {
+                    MesSysMessage(msg, discNo);
+                } else {
+                    RomFontMessage(msg, discNo);
+                }
+            }
+            if (Sofdec.isPlay()) {
+                ADXM_ExecMain();
+            }
+            if (eprintf_init == 1) {
+                EprintfFlush();
+            }
+            Render_done();
+            Render_swap();
+            while (vsync_cnt < (int) GetSystemVcnt()) {}
+            vsync_cnt = 0;
+            if (IRef(m_ErrCode) != -1) {
+                systemResetCheck();
+            }
+        }
+    } while (cont);
+    if (shown) {
+        if (paused == 1) {
+            systemVISetBlack(1);
+        }
+        Render_before();
+        Render_done();
+        Render_swap();
+        while (vsync_cnt < (int) GetSystemVcnt()) {}
+        vsync_cnt = 0;
+        if (Sofdec.isPlay()) {
+            Sofdec.PlayPause(0);
+        }
+    }
+    return 1;
+}
+
+static u16 mes_pos[8][9][2] = {
+    {{0, 0}, {0x3C, 0x78}, {0x32, 0x78}, {0x32, 0xAA}, {0x32, 0xAA}, {0x37, 0x8C}, {0x32, 0x64}, {0x3C, 0x8C}, {0x3C, 0x78}},
+    {{0, 0}, {0x32, 0x78}, {0x50, 0x78}, {0x32, 0xAA}, {0x32, 0xAA}, {0x28, 0x8C}, {0x32, 0x64}, {0, 0}, {0, 0}},
+    {{0, 0}, {0x3C, 0x78}, {0x32, 0x78}, {0x32, 0xAA}, {0x32, 0xAA}, {0x37, 0x8C}, {0x32, 0x64}, {0, 0}, {0, 0}},
+    {{0, 0}, {0x3C, 0x78}, {0x32, 0x78}, {0x32, 0xAA}, {0x64, 0x64}, {0x37, 0x8C}, {0x32, 0x64}, {0, 0}, {0, 0}},
+    {{0, 0}, {0x3C, 0x78}, {0x32, 0x78}, {0x32, 0xAA}, {0x64, 0x64}, {0x37, 0x8C}, {0x32, 0x64}, {0, 0}, {0, 0}},
+    {{0, 0}, {0x3C, 0x78}, {0x32, 0x78}, {0x32, 0xAA}, {0x64, 0x64}, {0x37, 0x8C}, {0x32, 0x64}, {0, 0}, {0, 0}},
+    {{0, 0}, {0x3C, 0x78}, {0x32, 0x78}, {0x32, 0xAA}, {0x64, 0x64}, {0x37, 0x8C}, {0x32, 0x64}, {0, 0}, {0, 0}},
+    {{0, 0}, {0x3C, 0x78}, {0x32, 0x78}, {0x32, 0xAA}, {0x64, 0x64}, {0x37, 0x8C}, {0x32, 0x64}, {0, 0}, {0, 0}},
+};
+
+// Shows disc error message `msg` (disc-specific variants for "insert disc N") through cMes.
+void MesSysMessage(int msg, int disc)
+{
+    int f = 1;
+
+    if ((pG->Disp_flg & 0x800) == 0) {
+        f = 0;
+    }
+    u16* pos = mes_pos[pSys->language][0];
+    u16 mes_no[12] = {0, 0, 1, 3, 3, 6, 7, 8, 2, 4, 9, 9};
+    u16 no = msg;
+
+    if (msg == 3 || msg == 4) {
+        msg += disc * 7;
+    } else if (msg == 6) {
+        msg = disc + 6;
+    }
+#if defined(RE4DC_DISC_SET) && RE4DC_DISC_SET
+    if (msg >= 12) {
+        msg = no;  // disc 3 has no GameCube text: the disc-1 form until the port draws "Disc 3" (DISC-LAYOUT 2)
+    }
+#endif
+    pos += no * 2;
+    cMes.MesSet(mes_no[msg], pos[0], pos[1], 0x01020090, 0xF, 0, 1);
+    pG->Disp_flg &= ~0x800;
+    cMes.Move();
+    cMes.Trans();
+    if (f == 1) {
+        pG->Disp_flg |= 0x800;
+    }
+}
+
+// Prints a string with the IPL ROM font (used before the game font is loaded).
+void RomFontPrint(int x, int y, const char* str)
+{
+    RomFont* font = new RomFont(pG->pFont);
+    void* image;
+    s32 cx;
+    s32 cy;
+    s32 w;
+
+    while (*str) {
+        str = OSGetFontTexture(str, &image, &cx, &cy, &w);
+        font->setup(image);
+        font->draw(x, y, cx, cy);
+        x += w;
+    }
+    delete font;
+}
+
+// The disc error messages in the ROM font, per region language.
+void RomFontMessage(u32 msg, int disc)
+{
+    switch (msg) {
+    case 1:
+        switch (pSys->language) {
+        case 0:
+            RomFontPrint(0x46, 0x78, "\203G\203\211\201[\202\252\224\255\220\266\202\265\202\334\202\265\202\275\201B");
+            RomFontPrint(0x46, 0xA0, "\226{\221\314\202\314\203p\203\217\201[\203{\203^\203\223\202\360\211\237\202\265\202\304\223d\214\271\202\360");
+            RomFontPrint(0x46, 0xC8, "\202n\202e\202e\202\311\202\265\201A\226{\221\314\202\314\216\346\210\265\220\340\226\276\217\221\202\314\216w\216\246\202\311");
+            RomFontPrint(0x46, 0xF0, "\217]\202\301\202\304\202\255\202\276\202\263\202\242\201B");
+            break;
+        case 3:
+            RomFontPrint(0x32, 0x64, "Ein Fehler ist aufgetreten.");
+            RomFontPrint(0x32, 0x8C, "Bitte schalten Sie den");
+            RomFontPrint(0x32, 0xB4, "Nintendo GameCube aus und lesen");
+            RomFontPrint(0x32, 0xDC, "Sie die Bedienungsanleitung,");
+            RomFontPrint(0x32, 0x104, "um weitere Informationen zu erhalten.");
+            break;
+        case 4:
+            RomFontPrint(0x3C, 0x64, "Une erreur est survenue.");
+            RomFontPrint(0x3C, 0x8C, "Eteignez la console et r\351f\351rez-vous");
+            RomFontPrint(0x3C, 0xB4, "au manuel d'instructions");
+            RomFontPrint(0x3C, 0xDC, "Nintendo GameCube pour de plus");
+            RomFontPrint(0x3C, 0x104, "amples informations.");
+            break;
+        case 5:
+            RomFontPrint(0x46, 0x64, "Se ha producido un error.");
+            RomFontPrint(0x46, 0x8C, "Apaga la consola y consulta el");
+            RomFontPrint(0x46, 0xB4, "manual de instrucciones de");
+            RomFontPrint(0x46, 0xDC, "Nintendo GameCube para obtener");
+            RomFontPrint(0x46, 0x104, "m\341s informaci\363n.");
+            break;
+        case 6:
+            RomFontPrint(0x32, 0x78, "Si \350 verificato un errore.");
+            RomFontPrint(0x32, 0xA0, "Spegni e consulta il manuale");
+            RomFontPrint(0x32, 0xC8, "di istruzioni del Nintendo GameCube");
+            RomFontPrint(0x32, 0xF0, "per ulteriori indicazioni.");
+            break;
+        case 1:
+        case 2:
+        case 7:
+            RomFontPrint(0x32, 0x78, "An error has occurred.");
+            RomFontPrint(0x32, 0xA0, "Turn the power off and refer to");
+            RomFontPrint(0x32, 0xC8, "the Nintendo GameCube Instruction");
+            RomFontPrint(0x32, 0xF0, "Booklet for further instructions.");
+            break;
+        }
+        break;
+    case 2:
+        switch (pSys->language) {
+        case 0:
+            RomFontPrint(0x32, 0x8C, "\203f\203B\203X\203N\203J\203o\201[\202\252\212J\202\242\202\304\202\242\202\334\202\267\201B");
+            RomFontPrint(0x32, 0xB4, "\203Q\201[\203\200\202\360\221\261\202\257\202\351\217\352\215\207\202\315\201A\203f\203B\203X\203N\203J\203o\201[\202\360");
+            RomFontPrint(0x32, 0xDC, "\225\302\202\337\202\304\202\255\202\276\202\263\202\242\201B");
+            break;
+        case 3:
+            RomFontPrint(0x46, 0x8C, "Der Disc-Deckel ist ge\366ffnet.");
+            RomFontPrint(0x46, 0xB4, "Bitte den Disc-Deckel schlie\337en,");
+            RomFontPrint(0x46, 0xDC, "um mit dem Spiel fortzufahren.");
+            break;
+        case 4:
+            RomFontPrint(0x5A, 0x8C, "Le couvercle est ouvert.");
+            RomFontPrint(0x5A, 0xB4, "Pour continuer \340 jouer,");
+            RomFontPrint(0x5A, 0xDC, "veuillez fermer le couvercle.");
+            break;
+        case 5:
+            RomFontPrint(0x6E, 0x8C, "La tapa est\341 abierta.");
+            RomFontPrint(0x6E, 0xB4, "Si quieres seguir jugando,");
+            RomFontPrint(0x6E, 0xDC, "debes cerrar la tapa.");
+            break;
+        case 6:
+            RomFontPrint(0x46, 0x8C, "Il coperchio del disco \350 aperto.");
+            RomFontPrint(0x46, 0xB4, "Se vuoi proseguire nel gioco,");
+            RomFontPrint(0x46, 0xDC, "chiudi il coperchio del disco.");
+            break;
+        case 1:
+        case 2:
+        case 7:
+            RomFontPrint(0x46, 0x8C, "The Disc Cover is open.");
+            RomFontPrint(0x46, 0xB4, "If you want to continue the game,");
+            RomFontPrint(0x46, 0xDC, "please close the Disc Cover.");
+            break;
+        }
+        break;
+    case 3:
+    case 4:
+        switch (pSys->language) {
+        case 0:
+            if (disc == 0) {
+                RomFontPrint(0x46, 0xA0, "\202\202\202\211\202\217\202\210\202\201\202\232\202\201\202\222\202\204\202S\202\314\203f\203B\203X\203N\202P\202\360");
+            } else {
+                RomFontPrint(0x46, 0xA0, "\202\202\202\211\202\217\202\210\202\201\202\232\202\201\202\222\202\204\202S\202\314\203f\203B\203X\203N\202Q\202\360");
+            }
+            RomFontPrint(0x46, 0xC8, "\203Z\203b\203g\202\265\202\304\202\255\202\276\202\263\202\242\201B");
+            break;
+        case 3:
+            RomFontPrint(0x46, 0xA0, "Bitte legen Sie die resident evil 4");
+            if (disc == 0) {
+                RomFontPrint(0x46, 0xC8, "Disc 1 ein.");
+            } else {
+                RomFontPrint(0x46, 0xC8, "Disc 2 ein.");
+            }
+            break;
+        case 4:
+            RomFontPrint(0x46, 0xA0, "Veuillez ins\351rer le disque de jeu");
+            if (disc == 0) {
+                RomFontPrint(0x46, 0xC8, "1 de resident evil 4");
+            } else {
+                RomFontPrint(0x46, 0xC8, "2 de resident evil 4");
+            }
+            break;
+        case 5:
+            if (disc == 0) {
+                RomFontPrint(0x32, 0xA0, "Coloca el disco 1 de resident evil 4");
+            } else {
+                RomFontPrint(0x32, 0xA0, "Coloca el disco 2 de resident evil 4");
+            }
+            break;
+        case 6:
+            if (disc == 0) {
+                RomFontPrint(0x5A, 0xA0, "Inserisci il disco di gioco 1 di");
+            } else {
+                RomFontPrint(0x5A, 0xA0, "Inserisci il disco di gioco 2 di");
+            }
+            RomFontPrint(0x5A, 0xC8, "resident evil 4");
+            break;
+        case 1:
+        case 2:
+        case 7:
+            RomFontPrint(0x5A, 0xA0, "Please insert the resident evil 4");
+            if (disc == 0) {
+                RomFontPrint(0x5A, 0xC8, "Game Disc 1.");
+            } else {
+                RomFontPrint(0x5A, 0xC8, "Game Disc 2.");
+            }
+            break;
+        }
+        break;
+    case 5:
+        switch (pSys->language) {
+        case 0:
+            RomFontPrint(0x3C, 0x8C, "\203f\203B\203X\203N\202\360\223\307\202\337\202\334\202\271\202\361\202\305\202\265\202\275\201B");
+            RomFontPrint(0x3C, 0xB4, "\202\255\202\355\202\265\202\255\202\315\201A\226{\221\314\202\314\216\346\210\265\220\340\226\276\217\221\202\360\202\250\223\307\202\335");
+            RomFontPrint(0x3C, 0xDC, "\202\255\202\276\202\263\202\242\201B");
+            break;
+        case 3:
+            RomFontPrint(0x1E, 0x64, "Diese Game Disc kann nicht gelesen");
+            RomFontPrint(0x1E, 0x8C, "werden.");
+            RomFontPrint(0x1E, 0xB4, "Bitte lesen Sie die Bedienungsanleitung");
+            RomFontPrint(0x1E, 0xDC, "des Nintendo GameCube, um weitere");
+            RomFontPrint(0x1E, 0x104, "Informationen zu erhalten.");
+            break;
+        case 4:
+            RomFontPrint(0x46, 0x78, "La lecture du disque a \351chou\351.");
+            RomFontPrint(0x46, 0xA0, "Veuillez vous r\351f\351rer au manuel");
+            RomFontPrint(0x4C, 0xC8, "d'instructions Nintendo GameCube");
+            RomFontPrint(0x46, 0xF0, "pour de plus amples informations.");
+            break;
+        case 5:
+            RomFontPrint(0x32, 0x78, "No se puede leer el disco.");
+            RomFontPrint(0x32, 0xA0, "Consulta el manual de instrucciones");
+            RomFontPrint(0x32, 0xC8, "de Nintendo GameCube para obtener");
+            RomFontPrint(0x32, 0xF0, "m\341s informaci\363n.");
+            break;
+        case 6:
+            RomFontPrint(0x32, 0x78, "Impossibile leggere il disco di gioco.");
+            RomFontPrint(0x32, 0xA0, "Per ulteriori indicazioni consulta il");
+            RomFontPrint(0x32, 0xC8, "manuale di istruzioni del");
+            RomFontPrint(0x32, 0xF0, "Nintendo GameCube.");
+            break;
+        case 1:
+        case 2:
+        case 7:
+            RomFontPrint(0x32, 0x78, "The Game Disc could not be read.");
+            RomFontPrint(0x32, 0xA0, "Please read the Nintendo GameCube");
+            RomFontPrint(0x32, 0xC8, "Instruction Booklet for more");
+            RomFontPrint(0x32, 0xF0, "information.");
+            break;
+        }
+        break;
+    }
+}
+
+// European region codes share one disc id. The tests are inline calls: a `||` chain on the same
+// lvalue is range-folded (`subi; cmplwi`), separate `if`s make the last test a setcc; a chain of
+// CALL_EXPRs (side effects) is never merged by fold and gives the five compares to one `li 1`.
+static inline int SysRegionIs(int r)
+{
+    return pSys->region == r;
+}
+
+// 1 for the European regions.
+static inline int SysIsEurope()
+{
+    if (SysRegionIs(2) || SysRegionIs(3) || SysRegionIs(4) || SysRegionIs(5) || SysRegionIs(6)) {
+        return 1;
+    }
+    return 0;
+}
+
+// Requests the swap to `disc` (1 / 2): builds the disc id for the region's game code and starts
+// DVDChangeDiskAsync, then runs ErrCheck until the right disc is in. 1 when started.
+int cDvd::DiscChange(int disc)
+{
+    DVDDiskID id;
+    DVDCommandBlock cb;
+    int region = 0;
+    char company[] = "08";
+    const char* game[] = {"G4BJ", "G4BE", "G4BJ", "G4BJ"};
+
+    if (SysRef(pSys)->region == 1) {
+        region = 1;
+    } else if (SysIsEurope() == 1) {
+        region = 2;
+    } else if (pSys->region == 7) {
+        region = 3;
+    }
+    DVDGenerateDiskID(&id, game[region], company, (u8) disc, 0xFF);
+    if (DVDCompareDiskID(DVDGetCurrentDiskID(), &id) == 1) {
+        return 0;
+    }
+    discChanged = 1;
+    DVDChangeDiskAsync(&cb, &id, 0);
+    ErrCheck(disc, 1);
+    FileTblExistCheck();
+    return 1;
+}
+
+#if defined(RE4DC_DISC_SET) && RE4DC_DISC_SET
+extern "C" int re4dc_disc_wanted(void);
+#endif
+// The current disc number (from the disc id, or the pending change).
+int cDvd::GetDiscNo()
+{
+    int no = DVDGetCurrentDiskID()->diskNumber;
+
+#if defined(RE4DC_DISC_SET) && RE4DC_DISC_SET
+    if (discChanged && re4dc_disc_wanted() >= 0) {
+        return re4dc_disc_wanted();  // three discs: the pending disc, not "the other of two"
+    }
+#endif
+    if (discChanged) {
+        no ^= 1;
+    }
+    return no;
+}
+
+// Loads the IPL ROM font into pG->pFont for the error screens.
+void RomFontSetting()
+{
+    if (OSGetFontEncode() == 1) {
+        pG->pFont = (void*) 0x816D3100;
+    } else {
+        pG->pFont = (void*) 0x817D3EE0;
+    }
+    OSInitFont(pG->pFont);
+}
+
+char* queue_stat[] = {"PUSH", "READ", "COMPLETE", "CANCEL", "ERROR"};
+
+// Debug page 0x15: every queue slot's status and file, the running request and the pending list.
+void cDvd::queueStatusDisp()
+{
+    cDvdQueue* p;
+    int i;
+    int y = 0x40;
+    int y2;
+    int x;
+
+    for (i = 0; i < 16; y += 0x10, i++) {
+        eprintf(0x20, y, 0, 0x15, "[%2d]", i);
+        p = &Dvd.DvdQueue[i];
+        if (Dvd.DvdQueue[i].chk(1) == 1) {
+            eprintf(0x48, y, 0, 0x15, "%s %s", queue_stat[Dvd.DvdQueue[i].getStatus()], p->m_Name);
+        }
+    }
+    y += 0x10;
+    if (Dvd.pCur_queue) {
+        i = 0;
+        y2 = y + 0x10;
+        for (; i < 16; i++) {
+            if (Dvd.pCur_queue == &Dvd.DvdQueue[i]) {
+                eprintf(0x20, y, 0, 0x15, "READ : [%2d]", i);
+            }
+        }
+    } else {
+        eprintf(0x20, y, 0, 0x15, "READ :");
+        y2 = y + 0x10;
+    }
+    if (Dvd.pQueue_list) {
+        eprintf(0x20, y2, 0, 0x15, "LIST : ");
+        x = 0x58;
+        for (p = Dvd.pQueue_list; p; p = p->m_Next) {
+            for (i = 0; i < 16; i++) {
+                if (p == &Dvd.DvdQueue[i]) {
+                    if (p->m_Next == 0) {
+                        eprintf(x, y2, 0, 0x15, "[%2d]", i);
+                    } else {
+                        eprintf(x, y2, 0, 0x15, "[%2d]-", i);
+                    }
+                    x += 0x28;
+                }
+            }
+        }
+    } else {
+        eprintf(0x20, y2, 0, 0x15, "LIST :");
+    }
+}
+
+// Debug text: the running read's error code, name, disc address / length and transfer progress.
+void cDvd::DiscReadInfo()
+{
+    cDvdQueue* q = pCur_queue;
+    DVDFileInfo* fi = &q->fileInfo;
+    DvdSndStrWork* s;
+    int y;
+
+    if (eprintf_init == 0) {
+        return;
+    }
+    if (q) {
+        eprintf2(0xA, 0x10, 0x20, 0x140, 0, 0, "%2d  %s", m_ErrCode, q->m_Name);
+        eprintf2(0xA, 0x10, 0x20, 0x150, 0, 0, "%08x %06x", fi->startAddr, fi->length);
+        eprintf2(0xA, 0x10, 0x20, 0x160, 0, 0, "%08x %06x %06x", fi->cb.offset, fi->cb.length, pCur_queue->m_LeftSize);
+        eprintf2(0xA, 0x10, 0x20, 0x170, 0, 0, "%08x %06x %06x", fi->cb.currTransferSize, fi->cb.transferredSize, DVDGetTransferredSize(fi));
+    }
+    s = Snd_str_work;
+    y = 0x1AA;
+    do {
+        if (s->status & 1) {
+            eprintf2(0xA, 0x10, 0xF0, y, 0, 0, "%d %04x %04x %02x %02x %02x", s->no, s->status, s->req, s->err, s->cancel, s->state);
+            y -= 0x10;
+        }
+    } while (++s <= &Snd_str_work[3]);
+}
+
+// The original's .rodata is 8-aligned (0x1D98: 4 bytes of end padding after the last pool).
+asm(".section .rodata; .balign 8");
+
+#if RE4DC_CABIN_SOURCE
+extern "C" int re4dc_cabin_source_swap_buffer(unsigned type,unsigned address,unsigned bytes){
+    return bytes && bytes<=DVD_HALF && address==(u32)(type==0?DVD_BUFF:DVD_BUFF2);
+}
+#endif

@@ -1,0 +1,53 @@
+PS2 cast lane: test 12 candidates (moved from test 13 by the user's 2026-10-14 scope change: test 12 ships the complete
+PS2 world). lane/ps2cast3, base test 11 eb4e8813; 2026-10-14
+
+Candidate A: PS2 merchant (em18, r102)
+  code      0d2eed0f ps2cast: PS2_CAST_MERCHANT (default 0, render only)
+  knob      PS2_CAST_MERCHANT=1   (needs NATIVE_MODEL_REGISTRY_PACK=1 MASK=1 BONES>=64: already in the test 11 recipe)
+  data      re4-assets-private/ps2lib/cast/r102/merchant-em18/ (preconverted library, INDEX.tsv rows; same bytes as
+            re4-assets-private/ps2cast-t13-20261014/merchant-r102/; mirrors the disc root; sha256 list beside it):
+              dc/native/r102/registry.re4nmr      006e00eb 105,088 B (heap-4 arena 113,248 B)
+              dc/tex/6/61519868-9ee3f93f.re4tex   2af4bac7 (chroma-weighted VQ atlas, vq_chroma.py)
+              dc/tex/3/3f690586-7edb7c3e.re4tex   04277763
+              dc/tex/4/4da9c3fa-98934ea1.re4tex   46069427
+              dc/tex/f/fc75dd46-779f14bd.re4tex   152341d2
+              em/em18.drs                         ec1c6c16 1,074,784 B (texture-prepared; replaces ad60df50)
+            The 4 atlases are new keys (not in test 11's tex.pak): loose files or packed, either works.
+            Rebuild: tools/d367/ps2cast/merchant_package.sh + prep_archive.sh (see their headers).
+
+Candidate B: armed appearance-0 Ganados (em17 r108, em12 r11a) off the GC fallback
+  code      none (existing knob, 861bd8ca)
+  knob      ACTOR_GANADO_APP0_GRIP=1
+  data      none
+
+Gates (Flycast counts; no console measurement). Evidence C:\Flycast-Evidence\re4-dreamcast\ps2cast-20261014
+  test 11 base, both knobs together + candidate A data:
+    knob-off identity   p3tP (lane tree, T11 recipe, knobs off) == t11htP (eb4e8813): objcopy image eafa01ab, 6/6 .ovl
+    H2 STRICT           h2-t3kT (knobs off, padded to _end 8c4159dc) vs h2-t3T: STRICT, decisions MUST-IDENTICAL,
+                        4,702 ticks, drift 0, overruns 0; r100 s30 340/340, heap_before 126,688 in both
+    census r102         t11-r102: merchant18-c0 planned/admitted 1,800/1,800, declined 0; SSCERT unpark 1/1, 8/8;
+                        TEX_CHECK=2 fails 0; LEONGC 0; HALT/MISSING 0; VRAM min free 56,576 B
+    census r108         t11-r108: em17 native 3,600, declined 0; TEX_CHECK 0; LEONGC 0
+    image cost          +352 B (trace arms, both knobs)
+  test 10 base (lane/ps2cast2 6cd04e2e, A alone; grip by census):
+    H2 + r102-shop STRICT / MUST-IDENTICAL; knob-off identical to a65045fe; r108 declined 872 -> 0; r11a 1,801 -> 0
+  host gate   tools/d367/swap_park_test.sh: SS_CERT HOST GATES PASS (4 variants)
+  stills      C:\Game Dev\Emulators\ps2cast-20261014\ps2stills\PS2CAST-SHEET.png (GC on DC | PS2 on DC | PS2 PCSX2)
+Optional A2 (merchant lighting, cheap): PS2_CAST_MERCHANT_LIT=1 (needs PS2_CAST_MERCHANT=1; code ca6257d2)
+  The merchant's registry plan takes the source GX lighting record (NATIVE_MODEL_REGISTRY_SOURCE_LIGHT bit 5, the path
+  em17 / em22 / em23 / bosses already use) instead of the flat constant colour. Robe / coat be_flag 0x20 infos keep the
+  constructor-white colour, so actor_source_lighting's one-material check should accept them; a refusal would decline
+  the whole merchant to the GC source path (ATD 26), so it is gated by a census before it joins.
+  Gates (test 11 base, Flycast counts; no console measurement):
+    knob-off identity   p7tP == p3tP == test 11 eafa01ab
+    census r102         t7-r102lit (all three knobs + census): merchant18-c0 planned/admitted 1,800/1,800, declined 0
+                        (no lighting refusal); SSCERT unpark 1/1, 8/8; texchk fails 0; LEONGC 0; HALT/MISSING 0
+    H2 STRICT           h2-t3kT (knobs off, pad 320 -> _end 8c4159dc) vs h2-t7lT (A + A2 + B, _end 8c4159dc): STRICT,
+                        decisions MUST-IDENTICAL, 4,701 ticks, drift 0, overruns 0; s30 340/340 heap_before 126,688 both
+    r102 shop STRICT    r102t-t3kT vs r102t-t7lT: STRICT, MUST-IDENTICAL, 3,001 ticks, drift 0, overruns 0
+    image cost          0 B over A + B (_end unchanged); char-data slack 416 B (W arm)
+    stills              ps2stills/MERCHANT-LIT-SHEET.png: lit robe darker and less brown (crop mean 37,38,37 flat ->
+                        35,34,31 lit; PS2 35,35,31); PS2's blue rim / sheen still missing - a look call for the user
+Known limits: without A2 the merchant draws flat (no source light; robe reads brown-black, PS2 blue-black); r102 VRAM headroom
+falls from ~130 KB to ~56 KB; r11a proof is weak (the em12 is off screen at the warp); grip hands stay GC-source
+geometry on the native path (as for appearances 1-4).

@@ -1,0 +1,1211 @@
+// game/option: the option menu (pause menu in game, and from the title) — OptionScreen drives the
+// top menu (retry / load, controller, brightness, audio) and its sub menus on the option id
+// archive (pG->pOption), writing the settings into pSys->flags / brightness / sound_mode; also
+// the GameResult (game clear / omake) and ChapterEnd result screens on the result id data.
+// (D:/Bio4/Prog/option.cpp)
+#include "types.h"
+#include "global.h"
+#include "map_obj.h"
+#include "light.h"
+#include "widget.h"
+#include "card.h"
+#include "id_sys.h"
+#include "mes.h"
+#include "main.h"
+#include "main_sub.h"
+#include "pad.h"
+#include "snd.h"
+#include "cockpit.h"
+#include "sscrn.h"
+#include "sce.h"
+#include "game.h"
+#include "math_sub.h"
+#include "option.h"
+
+#define OPT_PTR(ofs) ((void*) (*(u32*) ((u8*) pG->pOption + (ofs)) + (u32) pG->pOption))
+#define DATA_PTR(d, ofs) ((void*) (*(u32*) ((u8*) (d) + (ofs)) + (u32) (d)))
+
+#define ID_OPT 0x2A
+#define ID_OPT_BG 0x2B
+#define ID_RESULT 0x28
+
+#define KEY_START 0x2000
+#define KEY_A 0x80000000
+#define KEY_B 0x40000000
+#define KEY_UP 0x01000000
+#define KEY_DOWN 0x02000000
+#define KEY_LEFT 0x08000000
+#define KEY_RIGHT 0x04000000
+
+extern "C" {
+int top_menu(OptionScreen* o);
+void back_to_top_menu(OptionScreen* o);
+int retry_load_menu(OptionScreen* o);
+int controller_menu(OptionScreen* o);
+int brightness_menu(OptionScreen* o);
+int audio_menu(OptionScreen* o);
+void num(int val, int n, int mode, int base, u8 type, int reverse);
+}
+
+OptionScreen OptScrn;
+#if defined(RE4DC_RENDER_OPTION) && RE4DC_RENDER_OPTION
+// RENDER_OPTION (port/dreamcast/game/option_rows.cpp): the Frame pacing and Rendering rows of the top menu.
+extern "C" int re4dc_option_rows_key(s8* rno1);
+extern "C" int re4dc_option_rows_draw(OptionScreen* o, int x0, int* y0);
+extern "C" void re4dc_option_rows_hide();
+#endif
+
+// pSys->language == n (0 jpn, 1 eng(US), 2 eng(EU), 3 ger, 4 fra, 5 esp, 6 ita, 7 eng).
+static inline int isLang(u8 lang, int n)
+{
+    return lang == n;
+}
+
+// One of the five European languages (2..6).
+static inline int isEurope(u8 lang)
+{
+    if (isLang(lang, 2) || isLang(lang, 3) || isLang(lang, 4) || isLang(lang, 5) || isLang(lang, 6)) {
+        return 1;
+    }
+    return 0;
+}
+
+// Writes the three-letter language suffix ("jpn", "eng", "ger", "fra", "esp", "ita") into
+// name[0..2] for the language-dependent data file names (title / omake / chapter-end archives).
+void setLangExt3(char* name)
+{
+    u8 lang = pSys->language;
+
+    if (lang == 0) {
+        name[0] = 'j';
+        name[1] = 'p';
+        name[2] = 'n';
+    } else if (lang == 1) {
+        name[0] = 'e';
+        name[1] = 'n';
+        name[2] = 'g';
+    } else if (isLang(lang, 2)) {
+        name[0] = 'e';
+        name[1] = 'n';
+        name[2] = 'g';
+    } else if (isLang(lang, 3)) {
+        name[0] = 'g';
+        name[1] = 'e';
+        name[2] = 'r';
+    } else if (isLang(lang, 4)) {
+        name[0] = 'f';
+        name[1] = 'r';
+        name[2] = 'a';
+    } else if (isLang(lang, 5)) {
+        name[0] = 'e';
+        name[1] = 's';
+        name[2] = 'p';
+    } else if (isLang(lang, 6)) {
+        name[0] = 'i';
+        name[1] = 't';
+        name[2] = 'a';
+    } else if (lang == 7) {
+        name[0] = 'e';
+        name[1] = 'n';
+        name[2] = 'g';
+    } else if (isEurope(lang)) {
+        name[0] = 'e';
+        name[1] = 'n';
+        name[2] = 'g';
+    }
+}
+
+// May START open the pause option menu now? Not while the sub screen is fading (SubScreenWk.wait)
+// and not while Status_flg[0] 0x400 (menus locked) or 0x40 (event running) are set.
+int OptionOpenCheck()
+{
+    if (SubScreenWk.wait > 0) {
+        return 0;
+    }
+    u32 f = pG->Status_flg[0];
+    if (f & 0x400) {
+        return 0;
+    }
+    u32 t = f & 0x40;
+    return t == 0;
+}
+
+// Opens the option menu (`title` = 1 from the title screen, 0 = pause menu in game): hides the
+// cockpit ids, loads the option id archive (pOption) with the background (ID_OPT_BG, fully faded in
+// when from the title) and the top menu (ID_OPT); the cursor starts on "controller" when the
+// retry entry is disabled (Status_flg[2] 0x8000).
+void OptionScreen::init(int title)
+{
+    fromTitle = title;
+    if (title != 0) {
+        _msg_attr = 0x94;
+    } else {
+        _msg_attr = 0x91;
+    }
+    IdSys.dispSw(0x21, 0);
+    IdSys.dispSw(0x20, 0);
+    IdSys.dispSw(0x23, 0);
+    IdTexDataLoad(OPT_PTR(0x20), TEX_OWNER_ID_DEAD);
+    IdSys.set(OPT_PTR(0x24), 0xFF, ID_OPT_BG, 0x13, 4, 0);
+    if (fromTitle != 0) {
+        IdUnit* u = IdSys.unitPtr(0, ID_OPT_BG);
+        Hermite1* h = u->curve[2];
+        IdSys.setTimeS(u, (s16) (int) h->key[h->num - 1].t);
+    }
+    IdSys.set(OPT_PTR(0x28), 0xFF, ID_OPT, 0x13, 3, 0);
+    _rno0 = 0;
+    _rno1 = 0;
+    _rno2 = 0;
+    _rno3 = 0;
+    if (pG->Status_flg[2] & 0x8000) {
+        _rno1 = 1;
+    }
+    SndCall(0, 0x33, 0, 0, 0, 0);
+}
+
+// One frame of the menu: _rno0 0 = top menu, 1 = the sub menu chosen by _rno1 (0 retry/load, 1
+// controller, 2 brightness, 3 audio); returns 1 when the menu should close (4 = back, or START).
+int OptionScreen::move()
+{
+    int ret = 0;
+
+#if defined(RE4DC_RENDER_OPTION) && RE4DC_RENDER_OPTION
+    if (_rno0 != 0) {
+        re4dc_option_rows_hide();
+    }
+#endif
+    switch (_rno0) {
+    case 0:
+        ret = top_menu(this);
+        break;
+    case 1:
+        switch (_rno1) {
+        case 0:
+            retry_load_menu(this);
+            break;
+        case 1:
+            controller_menu(this);
+            break;
+        case 2:
+            brightness_menu(this);
+            break;
+        case 3:
+            audio_menu(this);
+            break;
+        case 4:
+            ret = 1;
+            break;
+        }
+        break;
+    }
+    return ret;
+}
+
+// Frees the option textures and kills both id groups.
+void OptionScreen::quit()
+{
+#if defined(RE4DC_RENDER_OPTION) && RE4DC_RENDER_OPTION
+    re4dc_option_rows_hide();
+#endif
+    IdTexRelease(TEX_OWNER_ID_DEAD);
+    IdSys.kill(0xFF, ID_OPT_BG);
+    IdSys.kill(0xFF, ID_OPT);
+}
+
+// Copies the highlight colour of the cursor unit into a menu item.
+static inline void setColor(IdUnit* u, IdUnit* base)
+{
+    u->col0[0] = (u8) base->col[0];
+    u->col0[1] = (u8) base->col[1];
+    u->col0[2] = (u8) base->col[2];
+    u->col0[3] = (u8) base->col[3];
+}
+
+// Top menu (_rno0 == 0): up/down move _rno1 over the five entries (retry/load greyed out when
+// Status_flg[2] 0x8000), A loads the chosen sub menu's id layout (OPT_PTR 0x2C..0x38) and copies
+// the current pSys settings into the screen (m_reverse / m_vibration / m_knife_key / sound), B
+// jumps to "back" or (on it) closes. Returns 1 to close (START or back).
+int top_menu(OptionScreen* o)
+{
+    static int x0 = 100;
+    static int y0 = 245;
+    s8 old = o->_rno1;
+    IdUnit* base;
+    IdUnit* u;
+    int i;
+
+    if (Key.trg & KEY_START) {
+        return 1;
+    }
+#if defined(RE4DC_RENDER_OPTION) && RE4DC_RENDER_OPTION
+    if (re4dc_option_rows_key(&o->_rno1)) {
+        // a new row's value, or the cursor (option_rows.cpp)
+    } else
+#endif
+    if (Key.trg & KEY_B) {
+        if (old == 4) {
+            o->_rno0 = 1;
+            o->_rno2 = 0;
+            o->_rno3 = 0;
+            return 0;
+        }
+        o->_rno1 = 4;
+        SndCall(0, 0x39, 0, 0, 0, 0);
+    } else if (Key.trg & KEY_A) {
+        void* data = 0;
+
+        switch (old) {
+        case 0:
+            data = OPT_PTR(0x2C);
+            break;
+        case 1:
+            data = OPT_PTR(0x30);
+            break;
+        case 2:
+            data = OPT_PTR(0x34);
+            break;
+        case 3:
+            data = OPT_PTR(0x38);
+            break;
+        }
+        if (o->_rno1 != 4) {
+            IdSys.kill(0xFF, ID_OPT);
+            IdSys.set(data, 0xFF, ID_OPT, 0x13, 3, 0);
+            SndCall(0, 0x36, 0, 0, 0, 0);
+        }
+        if (o->_rno1 == 2) {
+            IdSys.unitPtr(0, ID_OPT_BG)->rev_flag |= 0xF;
+        }
+        if (pSys->flags & 0x80000000) {
+            o->m_reverse = 1;
+        } else {
+            o->m_reverse = 0;
+        }
+        if (pSys->flags & 0x08000000) {
+            o->m_vibration = 1;
+        } else {
+            o->m_vibration = 0;
+        }
+        if (pSys->flags & 0x04000000) {
+            o->m_knife_key = 1;
+        } else {
+            o->m_knife_key = 0;
+        }
+        switch (pSys->sound_mode) {
+        case 0:
+            o->sound = 1;
+            break;
+        case 1:
+            o->sound = 0;
+            break;
+        case 2:
+            o->sound = 2;
+            break;
+        default:
+            o->sound = 0;
+            break;
+        }
+        o->_rno0 = 1;
+        o->_rno2 = 0;
+        o->_rno3 = 0;
+        if (o->_rno1 == 3) {
+            o->_rno2 = o->sound;
+        }
+        return 0;
+    } else {
+        if (Key.trg & KEY_UP) {
+            o->_rno1--;
+        }
+        if (Key.trg & KEY_DOWN) {
+            o->_rno1++;
+        }
+        o->_rno1 = o->_rno1 < 0 ? 0 : (o->_rno1 > 4 ? 4 : o->_rno1);
+        if ((pG->Status_flg[2] & 0x8000) && o->_rno1 == 0 && (Key.trg & KEY_UP)) {
+            o->_rno1 = 1;
+        }
+        if (old != o->_rno1) {
+            SndCall(0, 0x34, 0, 0, 0, 0);
+        }
+    }
+    base = IdSys.unitPtr(8, ID_OPT);
+    if (old != o->_rno1) {
+        IdSys.setTime(base, 0);
+    }
+    for (i = 0; i < 5; i++) {
+        u = IdSys.unitPtr((u8) (i + 2), ID_OPT);
+        if (o->_rno1 == i) {
+            setColor(u, base);
+        } else {
+            u->col0[3] = u->col0[2] = u->col0[1] = u->col0[0] = 0xFF;
+        }
+        if ((pG->Status_flg[2] & 0x8000) && i == 0) {
+            u->col0[0] = 0x40;
+            u->col0[1] = 0x40;
+            u->col0[2] = 0x40;
+            u->col0[3] = 0xFF;
+        }
+    }
+#if defined(RE4DC_RENDER_OPTION) && RE4DC_RENDER_OPTION
+    int hy = y0;
+    if (!re4dc_option_rows_draw(o, x0, &hy)) {
+        u8 mes[5] = {0x81, 0x82, 0x83, 0x84, 0x85};
+
+        cMes.MesSet(mes[o->_rno1], x0, hy, o->_msg_attr, 0, 0, 4);
+    }
+#else
+    {
+        u8 mes[5] = {0x81, 0x82, 0x83, 0x84, 0x85};
+
+        cMes.MesSet(mes[o->_rno1], x0, y0, o->_msg_attr, 0, 0, 4);
+    }
+#endif
+    return 0;
+}
+
+// Leaves a sub menu: reloads the top menu id layout, _rno0 = 0, cancel SE.
+void back_to_top_menu(OptionScreen* o)
+{
+    IdSys.kill(0xFF, ID_OPT);
+    IdSys.set(OPT_PTR(0x28), 0xFF, ID_OPT, 0x13, 3, 0);
+    o->_rno0 = 0;
+    SndCall(0, 0x39, 0, 0, 0, 0);
+}
+
+// Retry / load sub menu: _rno3 0 cursor over retry / load / quit-to-title / back (load greyed when
+// System_flg bit31 / 0x40000000: no card), 1 yes/no confirm (mes 0x98 retry, 0x8A quit), 2 loads
+// from the card (CardLoad; on failure rebuilds the menu), 3 waits for the SE then System_flg
+// 0x04000000 = return to the title. Retry calls GameContinue(1).
+int retry_load_menu(OptionScreen* o)
+{
+    static int yes = 0;
+    static u32 snd_id = 0;
+    register int old PPC_REG("r29") = o->_rno2;  // COMPILER-DIFF: o must outrank old for r31
+    int confirm = 0;
+    IdUnit* base;
+    IdUnit* u;
+    int i;
+
+    switch (o->_rno3) {
+    case 0:
+        if (Key.trg & KEY_B) {
+            if (old == 3) {
+                back_to_top_menu(o);
+                return 0;
+            }
+            o->_rno2 = 3;
+            SndCall(0, 0x39, 0, 0, 0, 0);
+        } else if (Key.trg & KEY_A) {
+            switch (old) {
+            case 0:
+            case 2: {
+                static int x0 = 100;
+                static int y0 = 245;
+                int no;
+
+                if (o->_rno2 == 0) {
+                    no = 0x98;
+                } else {
+                    no = 0x8A;
+                }
+                cMes.MesSet(no, x0, y0, (o->_msg_attr | 0x40) & ~0x80, 0, 0, 4);
+                cMes.getWork()->m_cur = 1;
+                o->_rno3 = 1;
+                confirm = 1;
+                yes = 1;
+                SndCall(0, 0x37, 0, 0, 0, 0);
+                break;
+            }
+            case 1:
+                o->_rno3 = 2;
+                SndCall(0, 0x36, 0, 0, 0, 0);
+                break;
+            case 3:
+                back_to_top_menu(o);
+                return 0;
+            }
+        } else {
+            if (Key.trg & KEY_UP) {
+                o->_rno2--;
+            }
+            if (Key.trg & KEY_DOWN) {
+                o->_rno2++;
+            }
+            o->_rno2 = o->_rno2 < 0 ? 0 : (o->_rno2 > 3 ? 3 : o->_rno2);
+            if (RE4_S32(pG->System_flg) < 0 || (pG->System_flg & 0x40000000)) {
+                if (o->_rno2 == 1) {
+                    if (Key.trg & KEY_UP) {
+                        o->_rno2 = 0;
+                    }
+                    if (Key.trg & KEY_DOWN) {
+                        o->_rno2 = 2;
+                    }
+                }
+            }
+            if (old != o->_rno2) {
+                SndCall(0, 0x34, 0, 0, 0, 0);
+            }
+        }
+        base = IdSys.unitPtr(8, ID_OPT);
+        if (old != o->_rno2) {
+            IdSys.setTime(base, 0);
+        }
+        for (i = 0; i < 4; i++) {
+            u = IdSys.unitPtr((u8) (i + 2), ID_OPT);
+            if (o->_rno2 == i) {
+                setColor(u, base);
+            } else {
+                u->col0[3] = u->col0[2] = u->col0[1] = u->col0[0] = 0xFF;
+            }
+            if ((RE4_S32(pG->System_flg) < 0 || (pG->System_flg & 0x40000000)) && i == 1) {
+                u->col0[0] = 0x40;
+                u->col0[1] = 0x40;
+                u->col0[2] = 0x40;
+                u->col0[3] = 0xFF;
+            }
+        }
+        if (confirm == 0) {
+            static int x0 = 100;
+            static int y0 = 245;
+            u8 mes[4] = {0x87, 0x88, 0x89, 0x86};
+
+            cMes.MesSet(mes[o->_rno2], x0, y0, o->_msg_attr, 0, 0, 4);
+        }
+        break;
+    case 1:
+        if (Key.trg & KEY_B) {
+            o->_rno3 = 0;
+            cMes.Delete(0);
+            SndCall(0, 0x39, 0, 0, 0, 0);
+        } else {
+            s8 res = cMes.getWork()->m_sel;
+
+            if (res != 0) {
+                cMes.Delete(0);
+                if (res == 1) {
+                    switch (o->_rno2) {
+                    case 0:
+                        GameContinue(1);
+                        SndCall(0, 0x38, 0, 0, 0, 0);
+                        break;
+                    case 2:
+                        snd_id = SndCall(0, 0x38, 0, 0, 0, 0);
+                        o->_rno3 = 3;
+                        break;
+                    }
+                } else {
+                    o->_rno3 = 0;
+                    SndCall(0, 0x39, 0, 0, 0, 0);
+                }
+            } else {
+                if (Key.trg & KEY_LEFT) {
+                    yes = 1;
+                } else if (Key.trg & KEY_RIGHT) {
+                    yes = 0;
+                }
+                if (Key.trg & (KEY_LEFT | KEY_RIGHT)) {
+                    SndCall(0, 0x34, 0, 0, 0, 0);
+                }
+            }
+        }
+        break;
+    case 2:
+        if (CardLoad() == 1) {
+            ScreenReSize(0x200, 0x1C0);
+            GameContinue(1);
+            GameLoad();
+        } else {
+            ScreenReSize(0x200, 0x1C0);
+            if (o->fromTitle != 1) {
+                Cckpt.roomInit();
+                Cckpt.move();
+                Cockpit* ck = &Cckpt;
+                ck->m_LifeMeter.fix(1);
+                ck->lifeMeterDisp(0);
+            }
+            IdTexDataLoad(OPT_PTR(0x20), TEX_OWNER_ID_DEAD);
+            IdSys.set(OPT_PTR(0x24), 0xFF, ID_OPT_BG, 0x13, 4, 0);
+            {
+                IdUnit* bg = IdSys.unitPtr(0, ID_OPT_BG);
+                Hermite1* h = bg->curve[2];
+                IdSys.setTimeS(bg, (s16) (int) h->key[h->num - 1].t);
+            }
+            IdSys.kill(0xFF, ID_OPT);
+            IdSys.set(OPT_PTR(0x2C), 0xFF, ID_OPT, 0x13, 3, 0);
+            o->_rno3 = 0;
+        }
+        break;
+    case 3:
+        if (SndEndCheck(snd_id)) {
+            pG->System_flg |= 0x04000000;
+        }
+        break;
+    }
+    return 0;
+}
+
+// Controller sub menu: entries reverse camera (pSys->flags bit31), vibration (0x08000000, with a
+// test rumble), knife key (0x04000000), back; left/right toggle, A applies to pSys->flags.
+int controller_menu(OptionScreen* o)
+{
+    static int vib_time = 10;
+    static int vib_level = 0xFF;
+    static int x0 = 100;
+    static int y0 = 245;
+    int old = o->_rno2;
+    IdUnit* base;
+    IdUnit* u;
+    IdUnit* off;
+    int i;
+    int j;
+
+    if (Key.trg & KEY_B) {
+        if (old == 3) {
+            back_to_top_menu(o);
+            return 0;
+        }
+        o->_rno2 = 3;
+        SndCall(0, 0x39, 0, 0, 0, 0);
+    } else if (Key.trg & KEY_A) {
+        switch (old) {
+        case 0:
+            if (o->m_reverse) {
+                pSys->flags |= 0x80000000;
+            } else {
+                pSys->flags &= ~0x80000000;
+            }
+            break;
+        case 1:
+            if (o->m_vibration) {
+                BitOn(pSys->flags, 0x08000000);
+                VibSet(vib_time, vib_level, 0, 4);
+            } else {
+                pSys->flags &= ~0x08000000;
+            }
+            break;
+        case 2:
+            if (o->m_knife_key) {
+                pSys->flags |= 0x04000000;
+            } else {
+                pSys->flags &= ~0x04000000;
+            }
+            break;
+        case 3:
+            back_to_top_menu(o);
+            return 0;
+        }
+        SndCall(0, 0x3A, 0, 0, 0, 0);
+    } else {
+        int no = old;
+        s8 now;
+
+        switch (no) {
+        case 0:
+            old = o->m_reverse;
+            if (Key.trg & KEY_LEFT) {
+                o->m_reverse = 1;
+            }
+            if (Key.trg & KEY_RIGHT) {
+                o->m_reverse = 0;
+            }
+            now = o->m_reverse;
+            break;
+        case 1:
+            old = o->m_vibration;
+            if (Key.trg & KEY_LEFT) {
+                o->m_vibration = 1;
+            }
+            if (Key.trg & KEY_RIGHT) {
+                o->m_vibration = 0;
+            }
+            now = o->m_vibration;
+            break;
+        case 2:
+            old = o->m_knife_key;
+            if (Key.trg & KEY_LEFT) {
+                o->m_knife_key = 0;
+            }
+            if (Key.trg & KEY_RIGHT) {
+                o->m_knife_key = 1;
+            }
+            now = o->m_knife_key;
+            break;
+        default:
+            goto updown;
+        }
+        if (old != now) {
+            SndCall(0, 0x35, 0, 0, 0, 0);
+        } else {
+        updown:
+            old = o->_rno2;
+            if (Key.trg & KEY_UP) {
+                o->_rno2--;
+            }
+            if (Key.trg & KEY_DOWN) {
+                o->_rno2++;
+            }
+            if (pG->pl_type != 0 && pG->pl_type != 4 && o->_rno2 == 2) {
+                if (Key.trg & KEY_UP) {
+                    o->_rno2 = 1;
+                }
+                if (Key.trg & KEY_DOWN) {
+                    o->_rno2 = 3;
+                }
+            }
+            o->_rno2 = o->_rno2 < 0 ? 0 : (o->_rno2 > 3 ? 3 : o->_rno2);
+            if (old != o->_rno2) {
+                SndCall(0, 0x34, 0, 0, 0, 0);
+            }
+        }
+    }
+    base = IdSys.unitPtr(8, ID_OPT);
+    IdUnit* sel = 0;
+    IdUnit* uns = 0;
+    if (old != o->_rno2) {
+        IdSys.setTime(base, 0);
+    }
+    for (i = 0; i < 4; i++) {
+        u8 id = 0;
+
+        switch (i) {
+        case 0:
+            id = 2;
+            break;
+        case 1:
+            id = 5;
+            break;
+        case 2:
+            id = 0x11;
+            break;
+        case 3:
+            id = 9;
+            break;
+        }
+        u = IdSys.unitPtr(id, ID_OPT);
+        if (o->_rno2 == i) {
+            setColor(u, base);
+        } else {
+            u->col0[3] = u->col0[2] = u->col0[1] = u->col0[0] = 0xFF;
+        }
+        if (pG->pl_type != 0 && pG->pl_type != 4 && i == 2) {
+            u->col0[0] = 0x40;
+            u->col0[1] = 0x40;
+            u->col0[2] = 0x40;
+            u->col0[3] = 0xFF;
+        }
+    }
+    off = IdSys.unitPtr(0xE, ID_OPT);
+    for (j = 0; j < 3; j++) {
+        switch (j) {
+        case 0:
+            if (o->m_reverse) {
+                sel = IdSys.unitPtr(3, ID_OPT);
+                uns = IdSys.unitPtr(4, ID_OPT);
+            } else {
+                uns = IdSys.unitPtr(3, ID_OPT);
+                sel = IdSys.unitPtr(4, ID_OPT);
+            }
+            break;
+        case 1:
+            if (o->m_vibration) {
+                sel = IdSys.unitPtr(6, ID_OPT);
+                uns = IdSys.unitPtr(7, ID_OPT);
+            } else {
+                uns = IdSys.unitPtr(6, ID_OPT);
+                sel = IdSys.unitPtr(7, ID_OPT);
+            }
+            break;
+        case 2:
+            if (o->m_knife_key) {
+                uns = IdSys.unitPtr(0x12, ID_OPT);
+                sel = IdSys.unitPtr(0x13, ID_OPT);
+            } else {
+                sel = IdSys.unitPtr(0x12, ID_OPT);
+                uns = IdSys.unitPtr(0x13, ID_OPT);
+            }
+            break;
+        }
+        if (j == o->_rno2) {
+            setColor(sel, base);
+        } else {
+            sel->col0[3] = sel->col0[2] = sel->col0[1] = sel->col0[0] = 0xFF;
+        }
+        uns->col0[0] = off->col0[0];
+        uns->col0[1] = off->col0[1];
+        uns->col0[2] = off->col0[2];
+        uns->col0[3] = off->col0[3];
+    }
+    asm("" : : "r"(sel));  // COMPILER-DIFF: candidate (global.c allocno order: sel 29/338 must outrank o 42/600 for r31)
+    if (RE4_S32(pSys->flags) < 0) {
+        IdSys.unitPtr(0xA, ID_OPT)->be_flag |= 8;
+        IdSys.unitPtr(0xB, ID_OPT)->be_flag &= ~8;
+    } else {
+        IdSys.unitPtr(0xA, ID_OPT)->be_flag &= ~8;
+        IdSys.unitPtr(0xB, ID_OPT)->be_flag |= 8;
+    }
+    if (pSys->flags & 0x08000000) {
+        IdSys.unitPtr(0xC, ID_OPT)->be_flag |= 8;
+        IdSys.unitPtr(0xD, ID_OPT)->be_flag &= ~8;
+    } else {
+        IdSys.unitPtr(0xC, ID_OPT)->be_flag &= ~8;
+        IdSys.unitPtr(0xD, ID_OPT)->be_flag |= 8;
+    }
+    if (pSys->flags & 0x04000000) {
+        IdSys.unitPtr(0x14, ID_OPT)->be_flag &= ~8;
+        IdSys.unitPtr(0x15, ID_OPT)->be_flag |= 8;
+    } else {
+        IdSys.unitPtr(0x14, ID_OPT)->be_flag |= 8;
+        IdSys.unitPtr(0x15, ID_OPT)->be_flag &= ~8;
+    }
+    {
+        u8 mes[4] = {0x8B, 0x8C, 0x92, 0x86};
+
+        cMes.MesSet(mes[o->_rno2], x0, y0, o->_msg_attr, 0, 0, 4);
+    }
+    return 0;
+}
+
+// Brightness sub menu: left/right change pSys->brightness (and pRK->brightness) around DEFAULT
+// within MIN_OFS..MAX_OFS, shows the signed level as digits and slides the marker; cursor 1 = back.
+int brightness_menu(OptionScreen* o)
+{
+    static int DEFAULT = 0x40;
+    static int MIN_OFS = -30;
+    static int MAX_OFS = 50;
+    static int x0 = 100;
+    static int y0 = 245;
+    s8 old = o->_rno2;
+    IdUnit* base;
+    IdUnit* u;
+    int level;
+    int digits;
+    int i;
+    int j;
+    Vec a;
+    Vec b;
+    Vec c;
+    f32 rate;
+
+    if (Key.trg & KEY_B) {
+        if (old == 1) {
+            back_to_top_menu(o);
+            IdSys.unitPtr(0, ID_OPT_BG)->rev_flag &= ~0xF;
+            return 0;
+        }
+        o->_rno2 = 1;
+        SndCall(0, 0x39, 0, 0, 0, 0);
+    } else if (Key.trg & KEY_A) {
+        switch (old) {
+        case 0:
+            break;
+        case 1:
+            back_to_top_menu(o);
+            IdSys.unitPtr(0, ID_OPT_BG)->rev_flag &= ~0xF;
+            return 0;
+        }
+    } else {
+        if (old == 0) {
+            u8 bright = pSys->brightness;
+            int n;
+
+            if (Key.rep2 & KEY_LEFT) {
+                pSys->brightness--;
+            }
+            if (Key.rep2 & KEY_RIGHT) {
+                pSys->brightness++;
+            }
+            {
+                // COMPILER-DIFF: candidate (global alloc order): pSys must be allocated after DEFAULT
+                // (target r10/r11; ours has pSys 4 refs/18 = 0.444 > DEFAULT 3/9 = 0.333).
+                register SystemWork* s PPC_REG("r10") = pSys;
+
+                if (s->brightness < DEFAULT + MIN_OFS) {
+                    // COMPILER-DIFF: candidate (local-alloc qty order): the byte-narrowed DEFAULT must take
+                    // r9 (D dies into the sum) so the two `stb r9,0xa(r10)` tails cross-jump.
+                    register u8 d PPC_REG("r9") = DEFAULT;
+                    s->brightness = d + MIN_OFS;
+                } else {
+                    n = s->brightness;
+                    if (n > DEFAULT + MAX_OFS) {
+                        n = DEFAULT + MAX_OFS;
+                    }
+                    s->brightness = n;
+                }
+            }
+            pRK->brightness = pSys->brightness;
+            if (bright != pSys->brightness) {
+                SndCall(0, 0x3B, 0, 0, 0, 0);
+            }
+        }
+        {
+            old = o->_rno2;
+            if (Key.trg & KEY_UP) {
+                o->_rno2--;
+            }
+            if (Key.trg & KEY_DOWN) {
+                o->_rno2++;
+            }
+            o->_rno2 = o->_rno2 < 0 ? 0 : (o->_rno2 > 1 ? 1 : o->_rno2);
+            if (old != o->_rno2) {
+                SndCall(0, 0x34, 0, 0, 0, 0);
+            }
+        }
+    }
+    level = pSys->brightness - DEFAULT;
+    base = IdSys.unitPtr(8, ID_OPT);
+    if (old != o->_rno2) {
+        IdSys.setTime(base, 0);
+    }
+    digits = (int) fabsf((f32) level);
+    if (level == 0) {
+        IdSys.unitPtr(4, ID_OPT)->be_flag &= ~8;
+        IdSys.unitPtr(5, ID_OPT)->be_flag &= ~8;
+    } else if (level > 0) {
+        IdSys.unitPtr(4, ID_OPT)->be_flag &= ~8;
+        IdSys.unitPtr(5, ID_OPT)->be_flag |= 8;
+    } else if (level < 0) {
+        IdSys.unitPtr(4, ID_OPT)->be_flag |= 8;
+        IdSys.unitPtr(5, ID_OPT)->be_flag &= ~8;
+    }
+    for (i = 0; i < 2; i++) {
+        u = IdSys.unitPtr((u8) (i + 4), ID_OPT);
+        if (o->_rno2 == 0) {
+            setColor(u, base);
+        } else {
+            u->col0[0] = 0xFF;
+            u->col0[1] = 0xFF;
+            u->col0[2] = 0xFF;
+            u->col0[3] = 0xFF;
+        }
+    }
+    for (j = 0; j < 2; j++) {  // its own counter: a shared `i` outranks o/digits for r29
+        int d = digits % 10;
+
+        digits /= 10;
+        u = IdSys.unitPtr((u8) (3 - j), ID_OPT);
+        u->texNo = d;
+        u->tex_flag |= 2;
+        if (o->_rno2 == 0) {
+            setColor(u, base);
+        } else {
+            u->col0[0] = 0xFF;
+            u->col0[1] = 0xFF;
+            u->col0[2] = 0xFF;
+            u->col0[3] = 0xFF;
+        }
+    }
+    a = IdSys.unitPtr(9, ID_OPT)->scr;
+    b = IdSys.unitPtr(0x10, ID_OPT)->scr;
+    rate = (f32) (pSys->brightness - (DEFAULT + MIN_OFS)) / (f32) (MAX_OFS - MIN_OFS);
+    PSVECSubtract(&b, &a, &c);
+    PSVECScale(&c, &c, rate);
+    PSVECAdd(&a, &c, &IdSys.unitPtr(1, ID_OPT)->scr);
+    u = IdSys.unitPtr(6, ID_OPT);
+    if (o->_rno2 == 1) {
+        setColor(u, base);
+    } else {
+        u->col0[0] = 0xFF;
+        u->col0[1] = 0xFF;
+        u->col0[2] = 0xFF;
+        u->col0[3] = 0xFF;
+    }
+    {
+        u8 mes[2] = {0x8D, 0x86};
+
+        cMes.MesSet(mes[o->_rno2], x0, y0, o->_msg_attr, 0, 0, 4);
+    }
+    return 0;
+}
+
+// Audio sub menu: mono / stereo / surround, A applies SndSetOutputMode (pSys->sound_mode) and
+// keeps `sound` as the checked entry; cursor 3 = back.
+int audio_menu(OptionScreen* o)
+{
+    static int x0 = 100;
+    static int y0 = 245;
+    s8 old = o->_rno2;
+    IdUnit* base;
+    IdUnit* cur;
+    IdUnit* u;
+    int i;
+
+    if (Key.trg & KEY_B) {
+        if (old == 3) {
+            back_to_top_menu(o);
+            return 0;
+        }
+        o->_rno2 = 3;
+        SndCall(0, 0x39, 0, 0, 0, 0);
+    } else if (Key.trg & KEY_A) {
+        switch (old) {
+        case 0:
+            SndSetOutputMode(1, 0);
+            break;
+        case 1:
+            SndSetOutputMode(0, 0);
+            break;
+        case 2:
+            SndSetOutputMode(2, 0);
+            break;
+        case 3:
+            back_to_top_menu(o);
+            return 0;
+        }
+        if (o->_rno2 != 3) {
+            o->sound = o->_rno2;
+        }
+        SndCall(0, 0x3A, 0, 0, 0, 0);
+    } else {
+        old = o->_rno2;
+        if (Key.trg & KEY_UP) {
+            o->_rno2--;
+        }
+        if (Key.trg & KEY_DOWN) {
+            o->_rno2++;
+        }
+        o->_rno2 = o->_rno2 < 0 ? 0 : (o->_rno2 > 3 ? 3 : o->_rno2);
+        if (old != o->_rno2) {
+            SndCall(0, 0x34, 0, 0, 0, 0);
+        }
+    }
+    base = IdSys.unitPtr(8, ID_OPT);
+    cur = IdSys.unitPtr(0xE, ID_OPT);
+    if (old != o->_rno2) {
+        IdSys.setTime(base, 0);
+    }
+    for (i = 0; i < 4; i++) {
+        u = IdSys.unitPtr((u8) (i + 2), ID_OPT);
+        if (o->_rno2 == i) {
+            setColor(u, base);
+        } else if (i == 3 || i == o->sound) {
+            u->col0[0] = 0xFF;
+            u->col0[1] = 0xFF;
+            u->col0[2] = 0xFF;
+            u->col0[3] = 0xFF;
+        } else {
+            u->col0[0] = cur->col0[0];
+            u->col0[1] = cur->col0[1];
+            u->col0[2] = cur->col0[2];
+            u->col0[3] = cur->col0[3];
+        }
+    }
+    IdSys.unitPtr(0xA, ID_OPT)->be_flag &= ~8;
+    IdSys.unitPtr(0xB, ID_OPT)->be_flag &= ~8;
+    IdSys.unitPtr(0xC, ID_OPT)->be_flag &= ~8;
+    switch (pSys->sound_mode) {
+    case 1:
+        u = IdSys.unitPtr(0xA, ID_OPT);
+        break;
+    case 0:
+        u = IdSys.unitPtr(0xB, ID_OPT);
+        break;
+    case 2:
+        u = IdSys.unitPtr(0xC, ID_OPT);
+        break;
+    default:
+        u = IdSys.unitPtr(0xA, ID_OPT);
+        break;
+    }
+    u->be_flag |= 8;
+    {
+        u8 mes[4] = {0x8E, 0x8E, 0x8E, 0x86};
+
+        cMes.MesSet(mes[o->_rno2], x0, y0, o->_msg_attr, 0, 0, 4);
+    }
+    return 0;
+}
+
+// Shows `val` as `n` decimal digits on the id units base.. (reverse: base - i); mode 1 hides
+// leading zeros.
+void num(int val, int n, int mode, int base, u8 type, int reverse)
+{
+    u8 d[8];
+    int show;
+    int i;
+
+    for (int j = 0; j < n; j++) {
+        d[j] = val % 10;
+        val /= 10;
+    }
+    show = 1;
+    if (mode == 1) {
+        show = 0;
+    }
+    for (i = n - 1; i >= 0; i--) {
+        IdUnit* u;
+
+        if (reverse == 0) {
+            u = IdSys.unitPtr((u8) (base + i), type);
+        } else {
+            u = IdSys.unitPtr((u8) (base - i), type);
+        }
+        if (show == 0 && d[i] == 0 && i != 0) {
+            u->be_flag &= ~8;
+        } else {
+            u->be_flag |= 8;
+            show = 1;
+            u->tex_flag |= 2;
+            u->texNo = d[i];
+        }
+    }
+}
+
+// Game clear result screen: replaces the cockpit ids with the result id archive `d` (ID_RESULT).
+void GameResult::init(void* d)
+{
+    data = d;
+    IdTexRelease(TEX_OWNER_ID_COCKPIT);
+    IdSys.roomInit();
+    IdTexDataLoad(DATA_PTR(data, 0x10), TEX_OWNER_ID_TITLE);
+    IdSys.set(DATA_PTR(data, 0x14), 0xFF, ID_RESULT, 0x13, 6, 0);
+    _rno0 = 0;
+    _rno1 = 0;
+    _rno2 = 0;
+    _rno3 = 0;
+}
+
+// Shows hit rate (g_hit_cnt / g_shot_cnt), kills, continues, play time (h:m:s) and the "2nd run"
+// mark when game_cnt > 1; returns 1 when A is pressed.
+int GameResult::move()
+{
+    u32 h;
+    u32 m;
+    u32 s;
+    IdUnit* u;
+    int hit;
+
+    if (pG->g_shot_cnt != 0) {
+        hit = (int) ((f32) pG->g_hit_cnt * 100.0f / (f32) pG->g_shot_cnt + 0.5f);
+    } else {
+        hit = 0;
+    }
+    num(hit, 3, 1, 1, ID_RESULT, 0);
+    num(pG->g_kill_cnt, 4, 1, 0x11, ID_RESULT, 0);
+    num(pG->g_continue_cnt, 3, 1, 0x21, ID_RESULT, 0);
+    SecToTime(pG->play_time, &h, &m, &s);
+    num(h, 2, 0, 0x35, ID_RESULT, 0);
+    num(m, 2, 0, 0x33, ID_RESULT, 0);
+    num(s, 2, 0, 0x31, ID_RESULT, 0);
+    u = IdSys.unitPtr(0x30, ID_RESULT);
+    u->texNo = 0xB;
+    u->be_flag |= 8;
+    u->tex_flag |= 2;
+    u = IdSys.unitPtr(0, ID_RESULT);
+    if (pG->game_cnt > 1) {
+        u->be_flag |= 8;
+    } else {
+        u->be_flag &= ~8;
+    }
+    if (Key.trg & KEY_A) {
+        return 1;
+    }
+    return 0;
+}
+
+// Restores the cockpit ids.
+void GameResult::quit()
+{
+    Cckpt.roomInit();
+    Cckpt.move();
+}
+
+// Omake (bonus unlocked) screen: the second id layout of the result archive.
+void GameResult::omake_init(void* d)
+{
+    data = d;
+    IdTexRelease(TEX_OWNER_ID_COCKPIT);
+    IdSys.roomInit();
+    IdTexDataLoad(DATA_PTR(data, 0x10), TEX_OWNER_ID_TITLE);
+    IdSys.set(DATA_PTR(data, 0x18), 0xFF, ID_RESULT, 0x13, 6, 0);
+}
+
+// Waits for A; returns 1 to leave.
+int GameResult::omake_move()
+{
+    if (Key.trg & KEY_A) {
+        return 1;
+    }
+    return 0;
+}
+
+// Chapter end screen for chapter `ch` (SceChapterEnd): the chapter result id layout of archive `d`.
+void ChapterEnd::init(void* d, u8 ch)
+{
+    data = d;
+    IdTexRelease(TEX_OWNER_ID_COCKPIT);
+    IdSys.roomInit();
+    IdTexDataLoad(DATA_PTR(data, 0x10), TEX_OWNER_ID_TITLE);
+    IdSys.set(DATA_PTR(data, 0x14), 0xFF, ID_RESULT, 0x13, 6, 0);
+    _chapter = ch;
+}
+
+// Fills the chapter result: this chapter / next chapter numbers ("chap-sec"), chapter and total hit
+// rates, kills and continues (c_* chapter counters, g_* game counters). Never returns 1: the
+// scenario task ends the screen.
+int ChapterEnd::move()
+{
+    static u8 char_per = 0xA;
+    static u8 char_bar = 0xB;
+    // 16 unused frame bytes before the address-taken ints (0x18..0x28 in the original): an
+    // aggregate local that is never referenced still takes its slot.
+    Vec unused;
+    int chap;
+    int sec;
+    int chap2;
+    int sec2;
+    IdUnit* u;
+    int hit;
+
+    getChapterSection(_chapter, &chap, &sec);
+    u = IdSys.unitPtr(0, ID_RESULT);
+    u->tex_flag |= 2;
+    u->texNo = chap;
+    u = IdSys.unitPtr(1, ID_RESULT);
+    u->tex_flag |= 2;
+    u->texNo = char_bar;
+    u = IdSys.unitPtr(2, ID_RESULT);
+    u->tex_flag |= 2;
+    u->texNo = sec;
+    u = IdSys.unitPtr(0x1A, ID_RESULT);
+    u->tex_flag |= 2;
+    u->texNo = sec - 1;
+    getChapterSection(_chapter + 1, &chap2, &sec2);
+    u = IdSys.unitPtr(3, ID_RESULT);
+    u->tex_flag |= 2;
+    u->texNo = chap2;
+    u = IdSys.unitPtr(4, ID_RESULT);
+    u->tex_flag |= 2;
+    u->texNo = char_bar;
+    u = IdSys.unitPtr(5, ID_RESULT);
+    u->tex_flag |= 2;
+    u->texNo = sec2;
+    if (pG->c_shot_cnt != 0) {
+        hit = (int) ((f32) pG->c_hit_cnt * 100.0f / (f32) pG->c_shot_cnt + 0.5f);
+    } else {
+        hit = 0;
+    }
+    num(hit, 3, 1, 8, ID_RESULT, 1);
+    u = IdSys.unitPtr(9, ID_RESULT);
+    u->tex_flag |= 2;
+    u->texNo = char_per;
+    if (pG->g_shot_cnt != 0) {
+        hit = (int) ((f32) pG->g_hit_cnt * 100.0f / (f32) pG->g_shot_cnt + 0.5f);
+    } else {
+        hit = 0;
+    }
+    num(hit, 3, 1, 0xC, ID_RESULT, 1);
+    u = IdSys.unitPtr(0xD, ID_RESULT);
+    u->tex_flag |= 2;
+    u->texNo = char_per;
+    num(pG->c_kill_cnt, 3, 1, 0x10, ID_RESULT, 1);
+    num(pG->g_kill_cnt, 3, 1, 0x13, ID_RESULT, 1);
+    num(pG->c_continue_cnt, 3, 1, 0x16, ID_RESULT, 1);
+    num(pG->g_continue_cnt, 3, 1, 0x19, ID_RESULT, 1);
+    return 0;
+}
+
+// Restores the cockpit ids.
+void ChapterEnd::quit()
+{
+    Cckpt.roomInit();
+    Cckpt.move();
+}

@@ -1,0 +1,42 @@
+build/
+build.ninja
+.ninja_deps
+.ninja_log
+objdiff.json
+compile_commands.json
+orig/*/*
+!orig/*/.gitkeep
+__pycache__/
+*.pyc
+
+# ProDG compiler temp files
+*.TMP.*
+build.ninja.*.tmp
+objdiff.json.*.tmp
+.ninja_lock
+
+# native SN GCC build (tools/sn-gcc/build.sh)
+tools/sn-gcc/src/
+tools/sn-gcc/obj/
+tools/sn-gcc/cc1
+tools/sn-gcc/cc1plus
+
+# external checkouts used by tools/research/mwccdbg (see its README)
+tools/research/mwccdbg/mwcc-debugger
+tools/research/mwccdbg/retrowin32
+# Dreamcast port host-generated diagnostics and binaries.
+/port/dreamcast/build/
+/port/dreamcast/kos/*.o
+/port/dreamcast/kos/*.elf
+/port/dreamcast/**/*.o
+# Compiler-generated header dependency files (room/Makefile -MMD -MP).
+/port/dreamcast/**/*.d
+/port/dreamcast/room/.build-config
+/port/dreamcast/room/.build-config.tmp
+/port/dreamcast/**/*.elf
+/port/dreamcast/**/romdisk.img
+/port/dreamcast/**/__pycache__/
+
+# port/dreamcast/build-public.sh output
+/port/dreamcast/out-public/
+/port/dreamcast/out-contrib/

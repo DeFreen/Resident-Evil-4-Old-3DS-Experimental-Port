@@ -1,0 +1,61 @@
+#pragma once
+// Source FCV identities stay archive-owned. Only evaluated key payloads move.
+struct Re4dcMotionStats {
+    unsigned hits, misses, evictions, loads, failures, resident_bytes, peak_cache_bytes;
+    unsigned pinned_bytes, peak_pinned_bytes, metadata_bytes, hot_bytes;
+    unsigned long long bytes_read, worst_wait_us;
+};
+extern "C" {
+int re4dc_motion_bind(void* archive, unsigned bytes);
+void re4dc_motion_unbind(void* archive);
+void re4dc_motion_retire_all();
+int re4dc_motion_acquire(const void* header, unsigned** table);
+void re4dc_motion_release(int token);
+int re4dc_motion_thread_busy(const void* owner);
+void re4dc_motion_get_stats(Re4dcMotionStats*);
+int re4dc_motion_current_heap();
+void* re4dc_motion_alloc(unsigned bytes);
+void re4dc_motion_free(void*);
+#if defined(RE4DC_MOTION_CAPACITY) && RE4DC_MOTION_CAPACITY
+// Exact source SDK request/owner; called after its first allocation failed.
+void* re4dc_motion_required_alloc(int heap, unsigned bytes);
+int re4dc_motion_capacity_retire();
+#endif
+#if defined(RE4DC_MOTION_RESUME) && RE4DC_MOTION_RESUME
+void re4dc_motion_movie_begin();
+unsigned re4dc_motion_movie_evict_one();
+void re4dc_motion_movie_finish(int retiring);
+unsigned re4dc_motion_movie_restore();
+#endif
+}
+#if defined(RE4DC_GC_ASSET_GATE) && RE4DC_GC_ASSET_GATE
+extern "C" void re4dc_gcasset_motion_use(const void* clip); // GC-ASSET Motion (bit 9), gate-ON builds only
+#endif
+// Leased tables are local to the evaluation; source work retains its resident
+// proxy table even during evaluation. Pin release retains the cache entry.
+class Re4dcMotionLease {
+    unsigned** destination_;
+    unsigned* saved_;
+    int token_;
+public:
+    Re4dcMotionLease(const void* header, unsigned** destination, unsigned* restore)
+        : destination_(destination), saved_(restore), token_(0) {
+        unsigned* table=nullptr;
+#if defined(RE4DC_GC_ASSET_GATE) && RE4DC_GC_ASSET_GATE
+        re4dc_gcasset_motion_use(header);
+#endif
+        token_=re4dc_motion_acquire(header,&table);
+        if(token_) *destination_=table;
+    }
+    ~Re4dcMotionLease() {
+        if(token_) { *destination_=saved_; re4dc_motion_release(token_); }
+    }
+    bool external() const { return token_!=0; }
+    // the decomp's u32 is unsigned long: the same words through the same table pointer (GCC -fpermissive
+    // accepted the implicit conversion; clang needs it spelled).
+    template<class T>
+    Re4dcMotionLease(const void* header, T** destination, T* restore)
+        : Re4dcMotionLease(header, reinterpret_cast<unsigned**>(destination), reinterpret_cast<unsigned*>(restore)) {}
+    Re4dcMotionLease(const Re4dcMotionLease&)=delete;
+    Re4dcMotionLease& operator=(const Re4dcMotionLease&)=delete;
+};
