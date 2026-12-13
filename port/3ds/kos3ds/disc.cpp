@@ -196,7 +196,7 @@ uint32_t g_io_reads, g_io_bytes; uint64_t g_io_us;   // SD reads (perf line)
 int disc_read_direct(uint32_t lba, uint32_t count, void* dst);
 // Small reads (sector by sector, as fs_read does for unaligned or short requests) go through a 64 KiB read-ahead:
 // every SD read through FS:USER costs about a millisecond on the console whatever its size.
-constexpr uint32_t kAhead = 256;   // 512 KiB: the game reads 64 KiB at a time, mostly in sequence
+constexpr uint32_t kAhead = 32;   // 512 KiB: the game reads 64 KiB at a time, mostly in sequence
 uint8_t* g_ahead;
 uint32_t g_seq_next = ~0u;   // the sector after the last request: only a request continuing it reads far ahead
 LightLock g_ahead_lock = 1;
@@ -223,7 +223,7 @@ extern "C" void k3ds_io_stats(uint32_t* reads, uint32_t* bytes, uint32_t* us) {
 // start), least recently used out. The room start reads the texture pack and resident.bin in small pieces, hundreds
 // of times every few seconds, much of it again and again; every SD read costs tens of milliseconds on the console.
 // A miss that continues the previous request (sequential) fetches 8 blocks in one SD read.
-constexpr uint32_t kBlock = 32, kBlocks = 24, kRun = 8;
+constexpr uint32_t kBlock = 8, kBlocks = 80, kRun = 1;   // v76: 80 x 16 KiB = 1.25 MiB, one SD call per miss
 struct Block { uint32_t lba; uint32_t used; uint8_t* data; };
 Block g_blk[kBlocks];
 uint32_t g_tick;
@@ -237,7 +237,6 @@ Block* victim() {
     return v;
 }
 int k3ds_disc_read(uint32_t lba, uint32_t count, void* dst) {
-    return disc_read_direct(lba, count, dst);   // v75: block cache off (it arrived with v69, when the village stopped loading)
     if (count >= kAhead / 2) return disc_read_direct(lba, count, dst);
     // Readers run above the game tasks until done (no time slicing between equal priorities on the 3DS).
     s32 prio = 0x30;
