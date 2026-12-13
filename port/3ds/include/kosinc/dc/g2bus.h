@@ -162,15 +162,9 @@ typedef struct {
 static inline g2_ctx_t g2_lock(void) {
     g2_ctx_t ctx;
 
+    /* re4dc 3DS: no Dreamcast G2 DMA / FIFO registers exist (the AICA is emulated); polling them spun forever
+       on whatever the 3DS address space held there, with the irq lock taken */
     ctx.irq_state = irq_disable();
-
-    /* Suspend any G2 DMA */
-    G2_DMA_SUSPEND_SPU = 1;
-    G2_DMA_SUSPEND_BBA = 1;
-    G2_DMA_SUSPEND_CH2 = 1;
-
-    while(FIFO_STATUS & (FIFO_SH4 | FIFO_G2));
-
     return ctx;
 }
 
@@ -182,11 +176,6 @@ static inline g2_ctx_t g2_lock(void) {
     \param  ctx             The context containing IRQ and G2 DMA states.
 */
 static inline void g2_unlock(g2_ctx_t ctx) {
-    /* Restore suspended G2 DMA */
-    G2_DMA_SUSPEND_SPU = 0;
-    G2_DMA_SUSPEND_BBA = 0;
-    G2_DMA_SUSPEND_CH2 = 0;
-
     irq_restore(ctx.irq_state);
 }
 

@@ -176,6 +176,12 @@ u32 SndStrReq(int blk, int no, int req, int time, int vol, f32 pos);   // snd.cp
 // ---------------------------------------------------------------------------
 // AICA access. Registers from the SH-4: 0xA0700000 + ch * 0x80. Only 32-bit
 // writes; a FIFO wait before every 8th write (Sega: bursts of at most 8).
+#if defined(__arm__)
+extern "C" volatile unsigned k3ds_audio_stage;   // 3DS hang diagnostics (kos3ds/thread.cpp prints it in watch.txt)
+#define K3DS_STAGE(n) (k3ds_audio_stage = (n))
+#else
+#define K3DS_STAGE(n) ((void)0)
+#endif
 namespace {
 
 const uintptr_t kAicaChan = 0xA0700000u;
@@ -1300,7 +1306,9 @@ void str_flush(RegWriter& w)
 // ---------------------------------------------------------------------------
 void flush()
 {
+    K3DS_STAGE(10);
     g2_lock_scoped();
+    K3DS_STAGE(11);
     RegWriter w;
     // AX voices
     for (int i = 0; i < 64; i++) {
@@ -1530,12 +1538,16 @@ void audio_step()
     if (ticks == 0) return;
     if ((int) ticks > re4dc_audio_max_ticks) { ticks = re4dc_audio_max_ticks; g_lastTickUs = now; }
     else g_lastTickUs += ticks * 5000ull;
+    K3DS_STAGE(1);
     mutex_lock(&g_lock);
+    K3DS_STAGE(2);
 #if RE4DC_CABIN_SOURCE
     g_cabin_audio_step_thread = thd_current;
 #endif
     re4dc_audio_pend_run();
+    K3DS_STAGE(3);
     for (u32 i = 0; i < ticks; i++) g_axCallback();
+    K3DS_STAGE(4);
     u64 t1 = timer_us_gettime64();
 
     f32 dt = (f32) (now - g_lastFrameUs) * 1e-6f;
@@ -1566,7 +1578,9 @@ void audio_step()
     }
     u32 notes = 0;
     for (int i = 0; i < kNotes; i++) notes += g_notes[i].used;
+    K3DS_STAGE(5);
     flush();
+    K3DS_STAGE(6);
 #if RE4DC_GC_ASSET_GATE
     gcasset_audio_checkpoints|=(1U<<re4dc_gcasset::SoundBank)|(1U<<re4dc_gcasset::SoundStream);
 #endif

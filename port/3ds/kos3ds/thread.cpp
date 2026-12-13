@@ -550,9 +550,10 @@ void k3ds_thread_report(void) {
 }
 // The same table as text, for the watchdog's own file (no log lock: a starved holder cannot stop it).
 extern "C" unsigned k3ds_mix_busy_ms(void);
+extern "C" volatile unsigned k3ds_audio_stage;
 int k3ds_thread_table(char* b, int cap) {
-    int n = snprintf(b, size_t(cap), "irq lock: tid %d from %08lx held %s; mixer inside mix() for %u ms\n", g_irq_tid,
-                     (unsigned long)g_irq_ra, g_irq.counter ? "yes" : "no", k3ds_mix_busy_ms());
+    int n = snprintf(b, size_t(cap), "irq lock: tid %d from %08lx held %s; mixer inside mix() for %u ms; audio stage %x\n", g_irq_tid,
+                     (unsigned long)g_irq_ra, g_irq.counter ? "yes" : "no", k3ds_mix_busy_ms(), k3ds_audio_stage);
     auto line = [&](int tid, const char* label, int state, s32 prio) {
         if (n >= cap - 1) return;
         const unsigned t = unsigned(tid) & 63;

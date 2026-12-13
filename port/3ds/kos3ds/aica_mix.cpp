@@ -12,6 +12,7 @@
 
 extern "C" void re4dc_log(const char* fmt, ...);
 extern "C" uint8_t* k3ds_aica_ram(void);
+extern "C" volatile unsigned k3ds_audio_stage;
 
 namespace {
 constexpr int kVoices = 64;
@@ -255,7 +256,9 @@ void k3ds_aica_reg_write(uint32_t r, uint32_t value) {
     if (r < 0x00700000u || r >= 0x00702000u) return;
     const int ch = int((r - 0x00700000u) >> 7), reg = int((r & 0x7f) >> 2);
     if (reg >= 16) return;
+    k3ds_audio_stage = 0x1000u | unsigned(ch);
     LightLock_Lock(&g_lock);
+    k3ds_audio_stage = 0x2000u | unsigned(ch);
     Voice& v = g_v[ch];
     v.reg[reg] = uint16_t(value);
     switch (reg) {
@@ -273,6 +276,7 @@ void k3ds_aica_reg_write(uint32_t r, uint32_t value) {
         default: break;
     }
     LightLock_Unlock(&g_lock);
+    k3ds_audio_stage = 0x3000u | unsigned(ch);
 }
 // KEYONB as the AICA reports it for a channel that is still sounding
 int k3ds_aica_voice_on(int ch) { return ch >= 0 && ch < kVoices && g_v[ch].on && !g_v[ch].releasing; }
@@ -322,3 +326,5 @@ unsigned k3ds_mix_busy_ms(void) {
 }
 
 }  // extern "C"
+
+extern "C" volatile unsigned k3ds_audio_stage = 0;
