@@ -38,7 +38,7 @@ CLANG_COMMON = [
     # PowerPC argument registers, 165 sites): clang treats such a read as undefined and drops the rest of the
     # path (cPlayer::beginEvent fell through into the next function). Zero-initialise every local, and make
     # falling off the end of a non-void function return instead of being unreachable.
-    "-ftrivial-auto-var-init=zero", "-ftrivial-auto-var-init-max-size=64", "-fno-strict-return",
+    "-ftrivial-auto-var-init=zero", "-ftrivial-auto-var-init-max-size=64", "-fno-strict-return", "-fno-strict-aliasing",
 ]
 # Debug: stack canaries in every function with a local array or address-taken local (RE4DC_SSP=0 turns them off).
 if os.environ.get("RE4DC_SSP", "0") != "0":
@@ -102,8 +102,8 @@ def compile_jobs():
                 i += 2; continue
             if x == "-include" and "koscache" in a[i + 1]:
                 i += 2; continue
-            if x in ("-O2", "-O3", "-Os"):
-                x = "-O2"
+            if x in ("-O1", "-O2", "-O3", "-Os"):
+                x = "-O2"   # v87: the 273 game files the Dreamcast build makes at -O1 are -O2 here (ARM11 profile)
             args.append(x); i += 1
         if os.environ.get("RE4DC_SPCHECK", "0") != "0":
             args = args + ["-finstrument-functions-after-inlining"]
