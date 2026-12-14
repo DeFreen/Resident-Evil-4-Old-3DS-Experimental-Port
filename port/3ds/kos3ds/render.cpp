@@ -16,6 +16,7 @@
 #include "scene.h"
 #include "texcache.h"
 #include "gen/ta_shbin.h"
+#include "gen/gm_shbin.h"
 #include "sdfs.h"
 
 extern "C" void re4dc_log(const char* fmt, ...);
@@ -38,7 +39,13 @@ struct DrawState {
     uint8_t textured;
     int8_t clip;                          // user tile clip: -1 none, else the clip rectangle index
 };
-struct Draw { DrawState st; int first, count; };   // first / count: indices (v92)
+struct Draw { DrawState st; int first, count; int gm; };   // first / count: indices (v92); gm >= 0: a GPU meshlet (v93)
+// v93: static scenery meshlets the game handed over whole (marker blocks, native_static.cpp gm_emit)
+struct GmRec { const uint8_t* base; unsigned nv; const uint8_t* strips; unsigned sbytes; uint32_t hash; const uint32_t* lut;
+               uint32_t andm, orb; float uv[4]; float m[16]; };
+constexpr int kMaxGm = 3072;
+GmRec g_gmr[kMaxGm];
+int g_ngm;
 
 C3D_RenderTarget* g_top;
 DVLB_s* g_dvlb;
@@ -94,11 +101,11 @@ struct Builder {
         fog = slot == 0 && (fc == 0 || fc == 3);
         if (g_ndraws[slot] > 0) {
             Draw& last = g_draws[slot][g_ndraws[slot] - 1];
-            if (!memcmp(&last.st, &st, sizeof st) && last.first + last.count == g_ni) return;   // same state: extend
+            if (last.gm < 0 && !memcmp(&last.st, &st, sizeof st) && last.first + last.count == g_ni) return;   // same state: extend
         }
         if (g_ndraws[slot] >= kMaxDraws) { ++g_draw_drops; return; }
         Draw* d = &g_draws[slot][g_ndraws[slot]++];
-        d->st = st; d->first = g_ni; d->count = 0;
+        d->st = st; d->first = g_ni; d->count = 0; d->gm = -1;
     }
     // v92: unique vertices + 16-bit indices. Each vertex is checked, fogged and classified against the guard band
     // once (a strip vertex is in up to three triangles); triangles are three indices.
@@ -203,7 +210,7 @@ struct Builder {
         }
         if (!g_ndraws[slot]) return;
         Draw& d = g_draws[slot][g_ndraws[slot] - 1];
-        if (d.first + d.count != g_ni) {
+        if (d.gm >= 0 || d.first + d.count != g_ni) {
             const int before = g_ndraws[slot];
             begin_draw();
             if (g_ndraws[slot] == before) { ++g_tri_drops; return; }   // no draw for these indices
@@ -245,6 +252,23 @@ void parse(const Scene& s) {
             p += 32; continue;
         }
         if (type == 2) { p += 32; continue; }              // object list set: not used by the game
+        if (type == 3) {                                   // v93: a GPU meshlet marker (128 bytes)
+            if ((pcw & 0xffff) == 0x4D47 && p + 128 <= end) {
+                const int sl = list_slot(b.st.list);
+                if (in_list && g_ngm < kMaxGm && g_ndraws[sl] < kMaxDraws) {
+                    GmRec& r = g_gmr[g_ngm];
+                    r.base = reinterpret_cast<const uint8_t*>(uintptr_t(w[1])); r.nv = w[2];
+                    r.strips = reinterpret_cast<const uint8_t*>(uintptr_t(w[3])); r.sbytes = w[4]; r.hash = w[5];
+                    r.lut = reinterpret_cast<const uint32_t*>(uintptr_t(w[6])); r.andm = w[7]; r.orb = w[8];
+                    memcpy(r.uv, w + 9, 16); memcpy(r.m, w + 16, 64);
+                    Draw& d = g_draws[sl][g_ndraws[sl]++];
+                    d.st = b.st; d.first = 0; d.count = 0; d.gm = g_ngm++;
+                }
+                b.strip_n = 0; b.parity = false;
+                p += 128;
+            } else p += 32;
+            continue;
+        }
         if (type == 4 || type == 5) {                      // polygon / modifier volume / sprite header
             if (!in_list) { list_type = int((pcw >> 24) & 7); in_list = true; }
             modifier = list_type == PVR_LIST_OP_MOD || list_type == PVR_LIST_TR_MOD;
@@ -431,9 +455,147 @@ void apply(const DrawState& st, const Scene& s, float* xf) {
         C3D_TexEnvColor(f, ((c >> 16) & 0xff) | (c & 0xff00) | ((c & 0xff) << 16) | 0xff000000u);
     }
 }
+
+// ------------------------------------------------------------------------------------------ GPU meshlets (v93)
+// The stored corners of a static meshlet, converted once to a GPU vertex buffer (u16 x y z pad, u16 u v, RGBA8:
+// 16 bytes) and its strips to a triangle index list, kept in linear memory while frames keep using them.
+struct GmVert { int16_t x, y, z, pad; int16_t u, v; uint32_t rgba; };
+static_assert(sizeof(GmVert) == 16, "gm vertex");
+struct GmEntry { const uint8_t* base; const uint8_t* strips; unsigned nv; uint32_t hash, andm, orb;
+                 GmVert* vb; uint16_t* ib; int ni; uint32_t frame; size_t bytes; };
+constexpr int kGmSlots = 4096;
+constexpr size_t kGmBudget = 2u << 20;
+GmEntry g_gme[kGmSlots];
+size_t g_gm_bytes;
+uint32_t g_gm_frame;
+DVLB_s* g_gm_dvlb;
+shaderProgram_s g_gm_prog;
+int g_gm_u_xf = -1, g_gm_u_rows = -1, g_gm_u_uv = -1, g_gm_u_fogp = -1, g_gm_u_fogt = -1;
+unsigned g_gm_draws, g_gm_builds, g_gm_fail;
+
+uint32_t gm_hash(const uint8_t* vb, unsigned nv, const uint8_t* sb, unsigned sbytes) {
+    uint32_t h = 0x811c9dc5u;
+    const unsigned nvb = nv * 12u < 32u ? nv * 12u : 32u, nsb = sbytes < 16u ? sbytes : 16u;
+    for (unsigned i = 0; i < nvb; ++i) h = (h ^ vb[i]) * 16777619u;
+    for (unsigned i = 0; i < nsb; ++i) h = (h ^ sb[i]) * 16777619u;
+    return h;
+}
+void gm_free(GmEntry& e) {
+    if (e.vb) linearFree(e.vb);
+    if (e.ib) linearFree(e.ib);
+    g_gm_bytes -= e.bytes;
+    memset(&e, 0, sizeof e);
+}
+// frees entries unused for 'age' frames (never the ones of the frames in flight)
+void gm_evict(uint32_t age) {
+    for (auto& e : g_gme) if (e.base && g_gm_frame - e.frame > age) gm_free(e);
+}
+GmEntry* gm_get(const GmRec& r) {
+    uint32_t h = uint32_t(uintptr_t(r.base)) * 2654435761u ^ r.hash ^ r.andm * 40503u ^ r.orb;
+    unsigned i = (h >> 7) % kGmSlots;
+    GmEntry* freeslot = nullptr;
+    for (int probe = 0; probe < 16; ++probe, i = (i + 1) % kGmSlots) {
+        GmEntry& e = g_gme[i];
+        if (!e.base) { if (!freeslot) freeslot = &e; continue; }
+        if (e.base == r.base && e.nv == r.nv && e.strips == r.strips && e.hash == r.hash && e.andm == r.andm && e.orb == r.orb) {
+            e.frame = g_gm_frame;
+            return &e;
+        }
+    }
+    if (!freeslot) { gm_evict(8); return nullptr; }
+    // build: the game's memory must still hold what the marker described
+    if (r.nv == 0 || r.nv > 256 || !r.lut || gm_hash(r.base, r.nv, r.strips, r.sbytes) != r.hash) { ++g_gm_fail; return nullptr; }
+    int ntri = 0;
+    for (const uint8_t *q = r.strips, *qe = r.strips + r.sbytes; q < qe;) { const unsigned n = *q++; if (n >= 3) ntri += int(n) - 2; q += n; }
+    const size_t vbytes = sizeof(GmVert) * r.nv, ibytes = sizeof(uint16_t) * size_t(ntri) * 3;
+    if (g_gm_bytes + vbytes + ibytes > kGmBudget) gm_evict(8);
+    if (g_gm_bytes + vbytes + ibytes > kGmBudget || !ntri) { ++g_gm_fail; return nullptr; }
+    GmVert* vb = static_cast<GmVert*>(linearAlloc(vbytes));
+    uint16_t* ib = static_cast<uint16_t*>(linearAlloc(ibytes));
+    if (!vb || !ib) { if (vb) linearFree(vb); if (ib) linearFree(ib); ++g_gm_fail; gm_evict(8); return nullptr; }
+    for (unsigned k = 0; k < r.nv; ++k) {
+        uint16_t f[6];
+        memcpy(f, r.base + 12 * k, 12);
+        const uint32_t c = f[5];
+        const uint32_t argb = ((r.lut[c >> 8] | r.lut[256 + (c & 255u)]) & r.andm) | r.orb;
+        vb[k] = GmVert{ int16_t(f[0]), int16_t(f[1]), int16_t(f[2]), 0, int16_t(f[3]), int16_t(f[4]), argb_to_rgba(argb) };
+    }
+    int ni = 0;
+    for (const uint8_t *q = r.strips, *qe = r.strips + r.sbytes; q < qe;) {
+        const unsigned n = *q++;
+        for (unsigned t = 2; t < n; ++t) {
+            // strips alternate winding: every triangle in the strip's first winding (as Builder::vertex)
+            const uint16_t a = q[t - 2], b = q[t - 1], c = q[t];
+            if ((t & 1) == 0) { ib[ni++] = a; ib[ni++] = b; ib[ni++] = c; }
+            else { ib[ni++] = b; ib[ni++] = a; ib[ni++] = c; }
+        }
+        q += n;
+    }
+    GSPGPU_FlushDataCache(vb, vbytes);
+    GSPGPU_FlushDataCache(ib, ibytes);
+    GmEntry& e = *freeslot;
+    e = GmEntry{ r.base, r.strips, r.nv, r.hash, r.andm, r.orb, vb, ib, ni, g_gm_frame, vbytes + ibytes };
+    g_gm_bytes += e.bytes;
+    ++g_gm_builds;
+    return &e;
+}
+bool g_gm_bound;
+void gm_bind(const Scene& s, const float* xf) {
+    C3D_BindProgram(&g_gm_prog);
+    C3D_AttrInfo* ai = C3D_GetAttrInfo();
+    AttrInfo_Init(ai);
+    AttrInfo_AddLoader(ai, 0, GPU_SHORT, 4);
+    AttrInfo_AddLoader(ai, 1, GPU_SHORT, 2);
+    AttrInfo_AddLoader(ai, 2, GPU_UNSIGNED_BYTE, 4);
+    C3D_FVUnifSet(GPU_VERTEX_SHADER, g_gm_u_xf, xf[0], xf[1], xf[2], xf[3]);
+    // the fog table (128 entries: hi, lo) as 64 pairs
+    for (int k = 0; k < 64; ++k) {
+        const uint32_t e0 = s.fog_table[2 * k], e1 = s.fog_table[2 * k + 1];
+        C3D_FVUnifSet(GPU_VERTEX_SHADER, g_gm_u_fogt + k, float((e0 >> 8) & 0xff) / 255.0f, float(e0 & 0xff) / 255.0f,
+                      float((e1 >> 8) & 0xff) / 255.0f, float(e1 & 0xff) / 255.0f);
+    }
+    g_gm_bound = true;
+}
+void ta_bind(const float* xf, float k) {
+    C3D_BindProgram(&g_prog);
+    C3D_AttrInfo* ai = C3D_GetAttrInfo();
+    AttrInfo_Init(ai);
+    AttrInfo_AddLoader(ai, 0, GPU_FLOAT, 3);
+    AttrInfo_AddLoader(ai, 1, GPU_FLOAT, 2);
+    AttrInfo_AddLoader(ai, 2, GPU_UNSIGNED_BYTE, 4);
+    C3D_FVUnifSet(GPU_VERTEX_SHADER, g_u_xf, xf[0], xf[1], xf[2], xf[3]);
+    C3D_FVUnifSet(GPU_VERTEX_SHADER, g_u_zk, k, 0, 0, 0);
+    C3D_BufInfo* bi = C3D_GetBufInfo();
+    BufInfo_Init(bi);
+    BufInfo_Add(bi, g_v, sizeof(GVert), 3, 0x210);
+    g_gm_bound = false;
+}
+void gm_draw(const GmRec& r, const DrawState& st, const Scene& s, const float* xf, float dens) {
+    GmEntry* e = gm_get(r);
+    if (!e) return;
+    if (!g_gm_bound) gm_bind(s, xf);
+    C3D_BufInfo* bi = C3D_GetBufInfo();
+    BufInfo_Init(bi);
+    BufInfo_Add(bi, e->vb, sizeof(GmVert), 3, 0x210);
+    // rows of the screen matrix (vp_host_xmtrx is [column][row]: m[4 * c + r])
+    for (int row = 0; row < 4; ++row)
+        C3D_FVUnifSet(GPU_VERTEX_SHADER, g_gm_u_rows + row, r.m[row], r.m[4 + row], r.m[8 + row], r.m[12 + row]);
+    C3D_FVUnifSet(GPU_VERTEX_SHADER, g_gm_u_uv, r.uv[0], r.uv[1], r.uv[2], r.uv[3]);
+    const uint32_t fc = (st.tsp >> 22) & 3;
+    const bool op = st.list == PVR_LIST_OP_POLY;
+    const bool fog = op && (fc == 0 || fc == 3);
+    C3D_FVUnifSet(GPU_VERTEX_SHADER, g_gm_u_fogp, dens, fog ? 1.0f : 0.0f, 0.0f, op ? 1.0f : 0.0f);
+    C3D_DrawElements(GPU_TRIANGLES, e->ni, C3D_UNSIGNED_SHORT, e->ib);
+    ++g_gm_draws;
+}
 }  // namespace
 
 extern "C" {
+int k3ds_gpu_scenery = 1;   // the game's gm_emit (native_static.cpp) checks it; launcher: gpu_off.txt clears it
+void k3ds_gm_stats(unsigned* draws, unsigned* builds, unsigned* fails, unsigned* kib) {
+    *draws = g_gm_draws; *builds = g_gm_builds; *fails = g_gm_fail; *kib = unsigned(g_gm_bytes >> 10);
+    g_gm_draws = 0;
+}
 
 void k3ds_render_init(void) {
     C3D_Init(C3D_DEFAULT_CMDBUF_SIZE * 4);
@@ -461,8 +623,18 @@ void k3ds_render_init(void) {
         x = static_cast<uint16_t*>(linearAlloc(sizeof(uint16_t) * kMaxIdx));
         if (!x) re4dc_3ds_fatal("render: no linear memory for indices");
     }
+    g_gm_dvlb = DVLB_ParseFile((u32*)gm_shbin, gm_shbin_size);
+    shaderProgramInit(&g_gm_prog);
+    shaderProgramSetVsh(&g_gm_prog, &g_gm_dvlb->DVLE[0]);
+    g_gm_u_xf = shaderInstanceGetUniformLocation(g_gm_prog.vertexShader, "xf");
+    g_gm_u_rows = shaderInstanceGetUniformLocation(g_gm_prog.vertexShader, "rows");
+    g_gm_u_uv = shaderInstanceGetUniformLocation(g_gm_prog.vertexShader, "uvk");
+    g_gm_u_fogp = shaderInstanceGetUniformLocation(g_gm_prog.vertexShader, "fogp");
+    g_gm_u_fogt = shaderInstanceGetUniformLocation(g_gm_prog.vertexShader, "fogt");
+    if (g_gm_u_rows < 0 || g_gm_u_fogt < 0) { k3ds_gpu_scenery = 0; re4dc_log("render: gm shader uniforms missing\n"); }
+    C3D_BindProgram(&g_prog);
     k3ds_tex_init();
-    re4dc_log("render: citro3d ready (%d vertices x 2)\n", kMaxVerts);
+    re4dc_log("render: citro3d ready (%d vertices x 2), GPU scenery %s\n", kMaxVerts, k3ds_gpu_scenery ? "on" : "off");
 }
 
 // Diagnostics: with /3ds/re4dc-3ds/dump.on present, scenes 900..3000 (every 60th) are written raw to the SD.
@@ -610,7 +782,7 @@ void credit_overlay(const Scene& s) {
     d.st.isp = 7u << 29;                            // depth: always
     d.st.tsp = (1u << 29) | (0u << 26) | (1u << 20); // src one, dst zero; vertex alpha
     d.st.clip = -1;
-    d.first = g_ni; d.count = 0;
+    d.first = g_ni; d.count = 0; d.gm = -1;
     const char* l1 = "3DS PORT BY HARDWARELANDIA";
     const char* l2 = "BASED ON RE4DC BY LAMB2K";
     const float px = 2.0f, cx = float(s.w) * 0.5f;
@@ -633,7 +805,7 @@ int k3ds_render_pending(void) {
     dump_scene(s);
     const uint64_t t0 = k3ds_us();
     g_v = g_vbo[g_vbo_i]; g_i = g_ibo[g_vbo_i]; g_vbo_i ^= 1;
-    g_nv = 0; g_ni = 0;
+    g_nv = 0; g_ni = 0; g_ngm = 0;
     g_fog_scene = s; g_fog_dens = fog_density(*s); g_ndraws[0] = g_ndraws[1] = g_ndraws[2] = 0;
     g_sw = float(s->w); g_sh = float(s->h);
     g_bars = 0;
@@ -685,16 +857,27 @@ int k3ds_render_pending(void) {
     C3D_BufInfo* bi = C3D_GetBufInfo();
     BufInfo_Init(bi);
     BufInfo_Add(bi, g_v, sizeof(GVert), 3, 0x210);
+    g_gm_bound = false;
+    ++g_gm_frame;
     for (int sl = 0; sl < 3; ++sl)
         for (int i = 0; i < g_ndraws[sl]; ++i) {
             const Draw& d = g_draws[sl][i];
-            if (d.count <= 0) continue;
+            if (d.gm < 0 && d.count <= 0) continue;
             k3ds_render_stage = 5 + sl; k3ds_render_detail = i;
             k3ds_tex_deferred = false;
             apply(d.st, *s, xf);
             if (k3ds_tex_deferred) continue;   // its texture comes next frame: drawn untextured it would flash
+            if (d.gm >= 0) { gm_draw(g_gmr[d.gm], d.st, *s, xf, g_fog_dens); continue; }
+            if (g_gm_bound) ta_bind(xf, k);
             C3D_DrawElements(GPU_TRIANGLES, d.count, C3D_UNSIGNED_SHORT, g_i + d.first);
         }
+    if (g_gm_bound) ta_bind(xf, k);
+    {
+        static unsigned n;
+        if (++n % 300 == 0)
+            re4dc_log("render: gpu meshlets %u draws %u builds %u fails, %u KiB cached\n", g_gm_draws, g_gm_builds, g_gm_fail,
+                      unsigned(g_gm_bytes >> 10));
+    }
     k3ds_render_stage = 8;
     C3D_FrameEnd(0);
     k3ds_render_stage = 0;

@@ -3,6 +3,9 @@
 #else
 #define K3DS_LOD_MUL 1.0f
 #endif
+#if defined(__arm__)
+extern "C" int k3ds_gpu_scenery;   // kos3ds render.cpp; 0 with sdmc:/3ds/re4dc-3ds/gpu_off.txt
+#endif
 #ifndef RE4DC_WORLD_PREPARED09
 #define RE4DC_WORLD_PREPARED09 0
 #endif
@@ -3491,6 +3494,9 @@ struct MeshDraw : Emitter {
         // RE4DC_MESH_CLASSIFY=0 (default) saves ~1.5 KiB of image, i.e. KOS heap,
         // at ~8 cycles per vertex for outcodes in every meshlet.
         const unsigned checks=RE4DC_MESH_CLASSIFY?vp::classify(bmin,bmax,mvq,p.projection,p.viewport,near,far):vp::kChecksAll;
+#if defined(__arm__) && RE4DC_MESH_DIRECT
+        if(!package.indexed(l) && gm_emit(l,package.vertices()+l.first_vertex))return 1;
+#endif
 #if defined(RE4DC_WORLD_CENSUS24) && RE4DC_WORLD_CENSUS24
         wc_phase.phase(re4dc::wc24::Transform);
 #endif
@@ -3823,6 +3829,40 @@ struct MeshDraw : Emitter {
         input+=sum-2U*strips;stats.vertices+=sum;stats.strips_culled+=culled;stats.strips+=emitted;
         slots+=v;output+=v-2U*emitted;sq=q;
     }
+#if defined(__arm__) && RE4DC_MESH_DIRECT
+    // 3DS (v93): a whole meshlet wholly inside the screen and the depth range is not transformed here: a 128-byte
+    // marker (PVR parameter type 3, which the TA does not use) goes into the stream in its place, and the 3DS
+    // renderer draws the meshlet's stored corners with this matrix on the GPU (kos3ds render.cpp, gm.v.pica).
+    bool gm_emit(const RE4DC_SCENERY_RECORD& l,const re4dc::room::CompactVertex12* base){
+        if(!k3ds_gpu_scenery || !sq || !base || !l.vertex_count || !k.lut)return false;
+        const float bmin[3]={float(l.bounds_min[0]),float(l.bounds_min[1]),float(l.bounds_min[2])};
+        const float bmax[3]={float(l.bounds_max[0]),float(l.bounds_max[1]),float(l.bounds_max[2])};
+        if(re4dc::vp::classify(bmin,bmax,mvq,p.projection,p.viewport,near,far)!=re4dc::vp::kChecksNone)return false;
+        const std::uint8_t* sb=package.strip_begin(l);
+        std::uint32_t w[32];
+        std::memset(w,0,sizeof w);
+        const std::uint8_t* vb=reinterpret_cast<const std::uint8_t*>(base);
+        std::uint32_t h=0x811c9dc5U;
+        const unsigned nvb=l.vertex_count*12U<32U?l.vertex_count*12U:32U,nsb=l.strip_bytes<16U?unsigned(l.strip_bytes):16U;
+        for(unsigned i=0;i<nvb;++i)h=(h^vb[i])*16777619U;
+        for(unsigned i=0;i<nsb;++i)h=(h^sb[i])*16777619U;
+        w[0]=(3U<<29)|0x4D47U;
+        w[1]=std::uint32_t(reinterpret_cast<std::uintptr_t>(base));
+        w[2]=l.vertex_count;
+        w[3]=std::uint32_t(reinterpret_cast<std::uintptr_t>(sb));
+        w[4]=l.strip_bytes;
+        w[5]=h;
+        w[6]=std::uint32_t(reinterpret_cast<std::uintptr_t>(k.lut));
+        w[7]=k.and_mask;
+        w[8]=k.or_bits;
+        const float uv[4]={k.su*k.scale_u,(k.bu+k.off_u)*k.scale_u,k.sv*k.scale_v,(k.bv+k.off_v)*k.scale_v};
+        std::memcpy(w+9,uv,16);
+        std::memcpy(w+16,vp_host_xmtrx,64);
+        sq=re4dc_ta_put(sq,reinterpret_cast<const pvr_vertex_t*>(w),4);slots+=4;
+        output+=l.vertex_count;++stats.strips;
+        return true;
+    }
+#endif
     const std::uint8_t* strips_lean(const std::uint8_t* s,const std::uint8_t* end,const re4dc::room::CompactVertex12* base,
                                     const re4dc::room::CompactBatch& batch,int& result){
 #if defined(RE4DC_DRAW_SETUP_AUDIT) && RE4DC_DRAW_SETUP_AUDIT
@@ -4277,6 +4317,9 @@ struct MeshDraw : Emitter {
         const std::uint16_t* offs=ix?package.pool_offsets(l):nullptr;
 #else
         const auto* base=corners(l);
+#endif
+#if defined(__arm__) && RE4DC_MESH_DIRECT
+        if(pk.nr==0xffU && gm_emit(l,base))return 1;
 #endif
         const auto* in=reinterpret_cast<const vp::Vertex12*>(base);
         if(l.vertex_count>primed){vp::prime(cache+primed,l.vertex_count-primed);primed=l.vertex_count;

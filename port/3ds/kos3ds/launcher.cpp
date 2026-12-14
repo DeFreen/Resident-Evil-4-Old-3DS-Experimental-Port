@@ -122,6 +122,7 @@ void draw_console() {
 extern "C" void k3ds_set_runfast(void);
 extern "C" volatile uint32_t k3ds_stage_us[5];
 extern "C" volatile uint32_t k3ds_mix_ticks;
+extern "C" void k3ds_gm_stats(unsigned*, unsigned*, unsigned*, unsigned*);
 // v88: idle meter. The lowest priority thread on the application core: the time it gets to run is the CPU nobody
 // else wanted (0 = the core is saturated; a lot = the frame rate is held by waiting, not by computing).
 volatile uint64_t g_idle_ticks;
@@ -225,10 +226,14 @@ void watchdog_thread(void*) {
                     uint32_t st[5];
                     for (int i = 0; i < 5; ++i) { st[i] = k3ds_stage_us[i]; k3ds_stage_us[i] = 0; }
                     const double fr = frames ? double(frames) : 1.0;
-                    n += snprintf(wbuf + n, sizeof wbuf - n, "stages ms/frame: parse %.1f fog %.1f tex %.1f gpu %.1f; vblank %.0f ms/s; mixer %.0f ms/s; IDLE core0 %.0f ms/s%s\n",
+                    n += snprintf(wbuf + n, sizeof wbuf - n, "stages ms/frame: parse %.1f fog %.1f tex %.1f gpu %.1f; vblank %.0f ms/s; mixer %.0f ms/s; IDLE core0 %.0f ms/s%s",
                                   st[0] / 1000.0 / fr, st[1] / 1000.0 / fr, st[2] / 1000.0 / fr, st[3] / 1000.0 / fr,
                                   st[4] / 1000.0 / secs, double(k3ds_mix_ticks) * 1000.0 / SYSCLOCK_ARM11 / secs, double(g_idle_ticks) * 1000.0 / SYSCLOCK_ARM11 / secs, "");
                     g_idle_ticks = 0;
+                    unsigned gd, gb, gf, gk;
+                    k3ds_gm_stats(&gd, &gb, &gf, &gk);
+                    n += snprintf(wbuf + n, sizeof wbuf - n, "; GPU meshlets %u/frame, %u built, %u failed, %u KiB\n",
+                                  frames ? gd / frames : gd, gb, gf, gk);
                     k3ds_mix_ticks = 0;
                 }
                 n += k3ds_thread_table(wbuf + n, int(sizeof wbuf) - n);
@@ -435,6 +440,11 @@ int main(int, char**) {
     bool core1 = false;
     if (SdFile* f = sd_open("/3ds/re4dc-3ds/core1.txt", SD_READ)) { core1 = true; sd_close(f); }
     APT_SetAppCpuTimeLimit(core1 ? 80 : 30);
+    {   // v93: static scenery on the GPU unless sdmc:/3ds/re4dc-3ds/gpu_off.txt exists
+        extern int k3ds_gpu_scenery;
+        if (SdFile* f = sd_open("/3ds/re4dc-3ds/gpu_off.txt", SD_READ)) { k3ds_gpu_scenery = 0; sd_close(f); }
+        re4dc_3ds_printf("GPU scenery %s\n", k3ds_gpu_scenery ? "on" : "off (gpu_off.txt)");
+    }
     Thread vb = threadCreate(vblank_thread, nullptr, 16 * 1024, 0x18, 1, true);
     Thread pr = threadCreate(presenter_thread, nullptr, 64 * 1024, core1 ? 0x28 : 0x2a, core1 ? 1 : 0, true);
     re4dc_3ds_printf("presenter on core %d\n", core1 ? 1 : 0);
