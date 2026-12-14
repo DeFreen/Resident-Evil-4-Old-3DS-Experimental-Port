@@ -414,9 +414,15 @@ int main(int, char**) {
         re4dc_3ds_fatal("disc image not found");
     }
     // helper threads on the system core (the game keeps the application core)
-    APT_SetAppCpuTimeLimit(50);   // v81: was 80; the system modules (FS, GSP, Wi-Fi) live on this core
+    // v84: in play the presenter on the system core ran 50x slower than in the cutscenes (every stage alike, the
+    // vblank thread too): that core is taken by the system in play. The presenter now shares the application core,
+    // above the game's threads; sdmc:/3ds/re4dc-3ds/core1.txt puts it back on core 1.
+    bool core1 = false;
+    if (SdFile* f = sd_open("/3ds/re4dc-3ds/core1.txt", SD_READ)) { core1 = true; sd_close(f); }
+    APT_SetAppCpuTimeLimit(core1 ? 80 : 30);
     Thread vb = threadCreate(vblank_thread, nullptr, 16 * 1024, 0x18, 1, true);
-    Thread pr = threadCreate(presenter_thread, nullptr, 64 * 1024, 0x28, 1, true);
+    Thread pr = threadCreate(presenter_thread, nullptr, 64 * 1024, core1 ? 0x28 : 0x2a, core1 ? 1 : 0, true);
+    re4dc_3ds_printf("presenter on core %d\n", core1 ? 1 : 0);
     threadCreate(watchdog_thread, nullptr, 16 * 1024, 0x19, 0, true);
     if (!vb || !pr) {
         re4dc_3ds_printf("core 1 unavailable: helper threads on core 0\n");
