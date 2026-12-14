@@ -5,6 +5,8 @@
 #endif
 #if defined(__arm__)
 extern "C" int k3ds_gpu_scenery;   // kos3ds render.cpp; 0 with sdmc:/3ds/re4dc-3ds/gpu_off.txt
+extern "C" volatile float k3ds_fog_w_full;   // kos3ds pvr.cpp: depth of complete table fog (0: none)
+extern "C" int k3ds_far_cull;      // kos3ds launcher: 0 with sdmc:/3ds/re4dc-3ds/nocull.txt
 #endif
 #ifndef RE4DC_WORLD_PREPARED09
 #define RE4DC_WORLD_PREPARED09 0
@@ -3495,6 +3497,7 @@ struct MeshDraw : Emitter {
         // at ~8 cycles per vertex for outcodes in every meshlet.
         const unsigned checks=RE4DC_MESH_CLASSIFY?vp::classify(bmin,bmax,mvq,p.projection,p.viewport,near,far):vp::kChecksAll;
 #if defined(__arm__) && RE4DC_MESH_DIRECT
+        if(far_cull(l))return 1;
         if(!package.indexed(l) && gm_emit(l,package.vertices()+l.first_vertex))return 1;
 #endif
 #if defined(RE4DC_WORLD_CENSUS24) && RE4DC_WORLD_CENSUS24
@@ -3833,6 +3836,20 @@ struct MeshDraw : Emitter {
     // 3DS (v93): a whole meshlet wholly inside the screen and the depth range is not transformed here: a 128-byte
     // marker (PVR parameter type 3, which the TA does not use) goes into the stream in its place, and the 3DS
     // renderer draws the meshlet's stored corners with this matrix on the GPU (kos3ds render.cpp, gm.v.pica).
+    // v95 draw distance: a meshlet whose nearest corner lies beyond complete table fog shows only the fog colour
+    // (the background): skipped. sdmc:/3ds/re4dc-3ds/nocull.txt turns it off.
+    bool far_cull(const RE4DC_SCENERY_RECORD& l){
+        const float wf=k3ds_fog_w_full;
+        if(!k3ds_far_cull || !(wf>0.0f))return false;
+        float wmin=3.0e38f;
+        for(unsigned c=0;c<8;++c){
+            const float x=float((c&1)?l.bounds_max[0]:l.bounds_min[0]),y=float((c&2)?l.bounds_max[1]:l.bounds_min[1]),
+                        z=float((c&4)?l.bounds_max[2]:l.bounds_min[2]);
+            const float W=vp_host_xmtrx[0][3]*x+vp_host_xmtrx[1][3]*y+vp_host_xmtrx[2][3]*z+vp_host_xmtrx[3][3];
+            if(W<wmin)wmin=W;
+        }
+        return wmin>wf*1.1f;
+    }
     bool gm_emit(const RE4DC_SCENERY_RECORD& l,const re4dc::room::CompactVertex12* base){
         if(!k3ds_gpu_scenery || !sq || !base || !l.vertex_count || !k.lut)return false;
         const float bmin[3]={float(l.bounds_min[0]),float(l.bounds_min[1]),float(l.bounds_min[2])};
@@ -4333,6 +4350,7 @@ struct MeshDraw : Emitter {
         const auto* base=corners(l);
 #endif
 #if defined(__arm__) && RE4DC_MESH_DIRECT
+        if(far_cull(l))return 1;
         if(pk.nr==0xffU && gm_emit(l,base))return 1;
 #endif
         const auto* in=reinterpret_cast<const vp::Vertex12*>(base);

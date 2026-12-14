@@ -7,6 +7,7 @@
 #include <dc/video.h>
 #include <kos/thread.h>
 #include <string.h>
+#include <math.h>
 #include <stdlib.h>
 #include <malloc.h>
 extern "C" {
@@ -255,6 +256,8 @@ void k3ds_perf_take(uint32_t* wait_us, uint32_t* render_us) {
     g_perf_wait_us = g_perf_render_us = 0;
 }
 uint32_t k3ds_frame_count(void) { return uint32_t(pvr_state.frame_count); }
+volatile uint32_t k3ds_game_frame;   // v95: scenes the game finished (its frame number, for the animation LOD)
+volatile float k3ds_fog_w_full;      // v95: see pvr_scene_finish
 
 // ------------------------------------------------------------------------------------------------ scenes
 void pvr_scene_begin(void) {
@@ -321,6 +324,19 @@ int pvr_scene_finish(void) {
     s.fog_density = PVR_GET(PVR_FOG_DENSITY);
     for (int i = 0; i < 128; ++i) s.fog_table[i] = re4dc_pvr_regs[(0x200 / 4) + i];
     s.frame = uint32_t(pvr_state.frame_count);
+    ++k3ds_game_frame;
+    {   // v95 draw distance: the depth (w) from which the table fog is complete (f >= 0.99 for every entry after
+        // it): scenery wholly beyond it shows only the fog colour (native_static.cpp far_cull). 0: none.
+        int full = -1;
+        for (int i = 127; i >= 0; --i) {
+            const uint32_t e = s.fog_table[i];
+            if (((e >> 8) & 0xff) < 252 || (e & 0xff) < 252) break;
+            full = i;
+        }
+        const uint32_t r = s.fog_density;
+        const float dens = ldexpf(float((r >> 8) & 0xff) / 128.0f, int(int8_t(r & 0xff)));
+        k3ds_fog_w_full = (full >= 0 && full < 127 && dens > 0.0f) ? exp2f(float(full) / 16.0f) / dens : 0.0f;
+    }
     pvr_state.vtx_buf_used = s.bytes;
     if (s.bytes > pvr_state.vtx_buf_used_max) pvr_state.vtx_buf_used_max = s.bytes;
     // Wait until the renderer has taken the previous scene.

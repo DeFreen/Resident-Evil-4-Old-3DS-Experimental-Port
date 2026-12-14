@@ -18,6 +18,27 @@
 #include "db_log.h"
 #include "va_ppc.h"
 #include "main_mem.h"
+#if defined(__arm__)
+#include "cam_ctrl.h"
+// 3DS (v95) animation LOD: a model more than 10 m from the camera recomputes its bones every second game frame,
+// more than 20 m every third (staggered by model). sdmc:/3ds/re4dc-3ds/noanimlod.txt turns it off.
+extern "C" volatile u32 k3ds_game_frame;
+extern "C" int k3ds_anim_lod;
+static inline bool k3ds_anim_skip(const cModel* m)
+{
+    if (!k3ds_anim_lod) {
+        return false;
+    }
+    const Vec& c = CamCtrl.camera.param.pos;
+    const f32 dx = m->pos.x - c.x, dy = m->pos.y - c.y, dz = m->pos.z - c.z;
+    const f32 d2 = dx * dx + dy * dy + dz * dz;
+    if (!(d2 > 1.0e8f)) {
+        return false;
+    }
+    const u32 stride = d2 > 4.0e8f ? 3u : 2u;
+    return ((k3ds_game_frame + (u32(reinterpret_cast<unsigned long>(m)) >> 5)) % stride) != 0;
+}
+#endif
 #include "dbmodule.h"
 #include "eprintf.h"
 #include "scheduler.h"
@@ -399,6 +420,9 @@ void cModel::partsMatCalc()
     }
 #elif defined(__arm__)
     // 3DS (v92): rotation (memoised RotMatrix), then translation, column scale and the copy to mat in one pass
+    if (k3ds_anim_skip(this)) {
+        return;
+    }
     for (p = pList; p; p = p->pList) {
         MtxPtr m = p->l_mat;
         RotMatrix(m, &p->ang);
@@ -1039,6 +1063,10 @@ void cModel::partsWorldCalc()
     }
 #endif
 #if defined(__arm__)
+    if (k3ds_anim_skip(this)) {
+        Motion.Pos_world = pos;
+        return;
+    }
     // 3DS (v91) fast path for the common bone: uniform parent scale, no added rotation. One fused concat gives
     // p->mat; its translation column is the world position (parent->mat applied to the local translation), which
     // the generic path computes separately with PSMTXMultVec and stores back with TransMatrix.
