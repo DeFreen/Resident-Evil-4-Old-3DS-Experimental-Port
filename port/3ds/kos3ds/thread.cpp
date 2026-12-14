@@ -606,9 +606,19 @@ static __thread bool t_in_hook;
 // most recent function and its call site, sampled by the watchdog (launcher.cpp) into watch.txt.
 volatile void* k3ds_main_fn;
 volatile void* k3ds_main_site;
+// v86 profile: a shadow call stack per thread; the function running now (any game thread: one runs at a time on the
+// application core) and its caller are published for the watchdog's 25 ms samples.
+static __thread void* t_pstk[192];
+static __thread int t_pdep;
 __attribute__((no_instrument_function)) void __cyg_profile_func_enter(void* fn, void* site) {
-    if (t_self == &g_main_k) { k3ds_main_fn = fn; k3ds_main_site = site; }
+    const int d = t_pdep++;
+    if (d < 192) t_pstk[d] = fn;
+    k3ds_main_fn = fn;
+    k3ds_main_site = d > 0 && d <= 192 ? t_pstk[d - 1] : site;
 }
-__attribute__((no_instrument_function)) void __cyg_profile_func_exit(void*, void*) {}
+__attribute__((no_instrument_function)) void __cyg_profile_func_exit(void*, void*) {
+    const int d = --t_pdep;
+    if (d >= 1 && d <= 192) { k3ds_main_fn = t_pstk[d - 1]; k3ds_main_site = d >= 2 ? t_pstk[d - 2] : nullptr; }
+}
 }
 

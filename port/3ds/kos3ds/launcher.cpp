@@ -220,7 +220,7 @@ void watchdog_thread(void*) {
                 }
                 n += k3ds_thread_table(wbuf + n, int(sizeof wbuf) - n);
                 n += k3ds_io_files(wbuf + n, int(sizeof wbuf) - n);
-                for (int r = 0; r < 12 && n < int(sizeof wbuf) - 80; ++r) {   // the main thread's top samples
+                for (int r = 0; r < 20 && n < int(sizeof wbuf) - 80; ++r) {   // the main thread's top samples
                     int best = -1;
                     for (int i = 0; i < 64; ++i) if (samples[i].n && (best < 0 || samples[i].n > samples[best].n)) best = i;
                     if (best < 0) break;
