@@ -122,6 +122,18 @@ void draw_console() {
 extern "C" void k3ds_set_runfast(void);
 extern "C" volatile uint32_t k3ds_stage_us[5];
 extern "C" volatile uint32_t k3ds_mix_ticks;
+// v88: idle meter. The lowest priority thread on the application core: the time it gets to run is the CPU nobody
+// else wanted (0 = the core is saturated; a lot = the frame rate is held by waiting, not by computing).
+volatile uint64_t g_idle_ticks;
+void idle_thread(void*) {
+    uint64_t last = svcGetSystemTick();
+    while (!g_quit) {
+        const uint64_t now = svcGetSystemTick();
+        const uint64_t d = now - last;
+        if (d < SYSCLOCK_ARM11 / 20000) g_idle_ticks += d;   // < 50 us since the last pass: we were running
+        last = now;
+    }
+}
 void vblank_thread(void*) {
     k3ds_set_runfast();
     // A steady 60 Hz from the system tick (not the GSP event: Azahar can leave it asleep while a homebrew boots).
@@ -213,9 +225,10 @@ void watchdog_thread(void*) {
                     uint32_t st[5];
                     for (int i = 0; i < 5; ++i) { st[i] = k3ds_stage_us[i]; k3ds_stage_us[i] = 0; }
                     const double fr = frames ? double(frames) : 1.0;
-                    n += snprintf(wbuf + n, sizeof wbuf - n, "stages ms/frame: parse %.1f fog %.1f tex %.1f gpu %.1f; vblank %.0f ms/s; mixer %.0f ms/s%s\n",
+                    n += snprintf(wbuf + n, sizeof wbuf - n, "stages ms/frame: parse %.1f fog %.1f tex %.1f gpu %.1f; vblank %.0f ms/s; mixer %.0f ms/s; IDLE core0 %.0f ms/s%s\n",
                                   st[0] / 1000.0 / fr, st[1] / 1000.0 / fr, st[2] / 1000.0 / fr, st[3] / 1000.0 / fr,
-                                  st[4] / 1000.0 / secs, double(k3ds_mix_ticks) * 1000.0 / SYSCLOCK_ARM11 / secs, "");
+                                  st[4] / 1000.0 / secs, double(k3ds_mix_ticks) * 1000.0 / SYSCLOCK_ARM11 / secs, double(g_idle_ticks) * 1000.0 / SYSCLOCK_ARM11 / secs, "");
+                    g_idle_ticks = 0;
                     k3ds_mix_ticks = 0;
                 }
                 n += k3ds_thread_table(wbuf + n, int(sizeof wbuf) - n);
@@ -425,6 +438,7 @@ int main(int, char**) {
     Thread vb = threadCreate(vblank_thread, nullptr, 16 * 1024, 0x18, 1, true);
     Thread pr = threadCreate(presenter_thread, nullptr, 64 * 1024, core1 ? 0x28 : 0x2a, core1 ? 1 : 0, true);
     re4dc_3ds_printf("presenter on core %d\n", core1 ? 1 : 0);
+    threadCreate(idle_thread, nullptr, 4 * 1024, 0x3f, 0, true);
     threadCreate(watchdog_thread, nullptr, 16 * 1024, 0x19, 0, true);
     if (!vb || !pr) {
         re4dc_3ds_printf("core 1 unavailable: helper threads on core 0\n");
