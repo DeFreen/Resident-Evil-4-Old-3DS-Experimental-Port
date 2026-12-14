@@ -38,7 +38,7 @@ struct DrawState {
     uint8_t textured;
     int8_t clip;                          // user tile clip: -1 none, else the clip rectangle index
 };
-struct Draw { DrawState st; int first, count; };
+struct Draw { DrawState st; int first, count; };   // first / count: indices (v92)
 
 C3D_RenderTarget* g_top;
 DVLB_s* g_dvlb;
@@ -50,6 +50,14 @@ Draw g_draws[3][kMaxDraws];
 int g_ndraws[3];
 GVert* g_v;
 int g_nv;
+constexpr int kMaxIdx = 120000;
+uint16_t* g_ibo[2];
+uint16_t* g_i;
+int g_ni;
+uint8_t g_oc[kMaxVerts];                  // per vertex: guard-band outcode (1 2 4 8), 0x80 invalid
+float g_fog_dens;                         // this scene's fog density (for fog_alpha)
+const Scene* g_fog_scene;
+uint32_t fog_alpha(float invw);
 bool g_full_logged;
 uint32_t g_clip[4];                       // the last user tile clip, in tiles
 
@@ -70,45 +78,64 @@ inline float uv16(uint32_t h) { const uint32_t b = h << 16; float f; memcpy(&f, 
 struct Builder {
     DrawState st{};
     int list = 0;
-    // strip assembly
-    GVert strip[3];
+    // strip assembly: indices of the last two vertices
+    int strip[2];
     int strip_n = 0;
     bool parity = false;
     // the header's face colours (intensity modes)
     float face[4] = {1, 1, 1, 1};
     int col_type = 0, uvfmt16 = 0, textured = 0, use_alpha = 1;
+    bool fog = false;     // v92: table fog on this opaque draw, computed once per vertex here (was a pass afterwards)
+    int slot = 0;
 
     void begin_draw() {
-        Draw* d = nullptr;
-        const int sl = list_slot(st.list);
-        if (g_ndraws[sl] > 0) {
-            Draw& last = g_draws[sl][g_ndraws[sl] - 1];
-            if (!memcmp(&last.st, &st, sizeof st) && last.first + last.count == g_nv) return;   // same state: extend
+        slot = list_slot(st.list);
+        const uint32_t fc = (st.tsp >> 22) & 3;
+        fog = slot == 0 && (fc == 0 || fc == 3);
+        if (g_ndraws[slot] > 0) {
+            Draw& last = g_draws[slot][g_ndraws[slot] - 1];
+            if (!memcmp(&last.st, &st, sizeof st) && last.first + last.count == g_ni) return;   // same state: extend
         }
-        if (g_ndraws[sl] >= kMaxDraws) { ++g_draw_drops; return; }
-        d = &g_draws[sl][g_ndraws[sl]++];
-        d->st = st; d->first = g_nv; d->count = 0;
+        if (g_ndraws[slot] >= kMaxDraws) { ++g_draw_drops; return; }
+        Draw* d = &g_draws[slot][g_ndraws[slot]++];
+        d->st = st; d->first = g_ni; d->count = 0;
     }
-    // The PICA does not clip against the screen edges: a triangle reaching far off screen (the ground near the
-    // camera spans thousands of pixels) is lost. Triangles past a guard band are clipped here in screen space:
-    // 1/w is linear on screen, u and v are interpolated as u/w, colours linearly.
-    void emit_tri(const GVert& a, const GVert& b, const GVert& c) {
-        // NaN / infinite / absurd coordinates: the PICA rasterizer (and Azahar's emulation of it) can spend
-        // practically forever on such a triangle, so it never reaches the GPU.
-        {
-            const float m = 1.0e6f;
-            const bool ok = fabsf(a.x) < m && fabsf(a.y) < m && fabsf(b.x) < m && fabsf(b.y) < m && fabsf(c.x) < m &&
-                            fabsf(c.y) < m && a.z > 0.0f && b.z > 0.0f && c.z > 0.0f && a.z < 1.0e9f && b.z < 1.0e9f &&
-                            c.z < 1.0e9f && fabsf(a.u) < 1.0e4f && fabsf(a.v) < 1.0e4f && fabsf(b.u) < 1.0e4f &&
-                            fabsf(b.v) < 1.0e4f && fabsf(c.u) < 1.0e4f && fabsf(c.v) < 1.0e4f;
-            if (!ok) {
-                if (g_bad_tris++ < 8)
-                    re4dc_log("render: bad triangle dropped (%g,%g,%g) (%g,%g,%g) (%g,%g,%g) uv %g,%g\n", double(a.x), double(a.y),
-                              double(a.z), double(b.x), double(b.y), double(b.z), double(c.x), double(c.y), double(c.z),
-                              double(a.u), double(a.v));
-                return;
-            }
+    // v92: unique vertices + 16-bit indices. Each vertex is checked, fogged and classified against the guard band
+    // once (a strip vertex is in up to three triangles); triangles are three indices.
+    int push(GVert v) {
+        if (g_nv >= kMaxVerts) {
+            if (!g_full_logged) { re4dc_log("render: vertex array full (%d)\n", kMaxVerts); g_full_logged = true; }
+            return -1;
         }
+        uint8_t oc = 0;
+        const float m = 1.0e6f;
+        // NaN / infinite / absurd coordinates: the PICA rasterizer can spend practically forever on such a triangle
+        if (!(fabsf(v.x) < m && fabsf(v.y) < m && v.z > 0.0f && v.z < 1.0e9f && fabsf(v.u) < 1.0e4f && fabsf(v.v) < 1.0e4f))
+            oc = 0x80;
+        else {
+            if (v.x < -kGuardX) oc |= 1;
+            if (v.x > g_sw + kGuardX) oc |= 2;
+            if (v.y < -kGuardY) oc |= 4;
+            if (v.y > g_sh + kGuardY) oc |= 8;
+        }
+        if (slot == 0) {
+            uint32_t a = 255;
+            if (fog && !oc) a = fog_alpha(v.z);
+            else if (fog) a = oc & 0x80 ? 255 : fog_alpha(v.z);
+            v.rgba = (v.rgba & 0x00ffffffu) | (a << 24);
+        }
+        g_v[g_nv] = v;
+        g_oc[g_nv] = oc;
+        return g_nv++;
+    }
+    void emit_tri(int ia, int ib, int ic) {
+        if (ia < 0 || ib < 0 || ic < 0) return;
+        const uint8_t oa = g_oc[ia], ob = g_oc[ib], ocx = g_oc[ic];
+        if ((oa | ob | ocx) & 0x80) {
+            if (g_bad_tris++ < 8) re4dc_log("render: bad triangle dropped\n");
+            return;
+        }
+        const GVert& a = g_v[ia]; const GVert& b = g_v[ib]; const GVert& c = g_v[ic];
         // the game's 16:9 letterbox: black full-width bars above y 60 and below y 420 (see k3ds_render_pending)
         if (((a.rgba | b.rgba | c.rgba) & 0x00ffffffu) == 0) {
             const float lx = fminf(a.x, fminf(b.x, c.x)), hx = fmaxf(a.x, fmaxf(b.x, c.x));
@@ -118,10 +145,12 @@ struct Builder {
                 if (ly >= g_sh * 0.875f - 2.0f && hy >= g_sh - 1.0f) g_bars |= 2;
             }
         }
+        if (!(oa | ob | ocx)) { emit_idx(ia, ib, ic); return; }
+        if (oa & ob & ocx) return;   // wholly outside one guard edge: nothing of it can show
+        // The PICA does not clip against the screen edges: a triangle reaching far off screen (the ground near the
+        // camera spans thousands of pixels) is lost. Triangles past the guard band are clipped here in screen
+        // space: 1/w is linear on screen, u and v are interpolated as u/w, colours linearly.
         const float x0 = -kGuardX, x1 = g_sw + kGuardX, y0 = -kGuardY, y1 = g_sh + kGuardY;
-        const bool inside = a.x >= x0 && a.x <= x1 && b.x >= x0 && b.x <= x1 && c.x >= x0 && c.x <= x1 &&
-                            a.y >= y0 && a.y <= y1 && b.y >= y0 && b.y <= y1 && c.y >= y0 && c.y <= y1;
-        if (inside) { emit_raw(a, b, c); return; }
         GVert poly[2][9];
         int n = 3, cur = 0;
         poly[0][0] = a; poly[0][1] = b; poly[0][2] = c;
@@ -138,7 +167,15 @@ struct Builder {
             }
             n = m; cur ^= 1;
         }
-        for (int i = 1; i + 1 < n; ++i) emit_raw(poly[cur][0], poly[cur][i], poly[cur][i + 1]);
+        if (n < 3) return;
+        int idx[9];
+        for (int i = 0; i < n; ++i) {
+            if (g_nv >= kMaxVerts) return;
+            g_v[g_nv] = poly[cur][i];          // already fogged (interpolated alpha)
+            g_oc[g_nv] = 0;
+            idx[i] = g_nv++;
+        }
+        for (int i = 1; i + 1 < n; ++i) emit_idx(idx[0], idx[i], idx[i + 1]);
     }
     static float plane_dist(const GVert& v, int plane, float x0, float x1, float y0, float y1) {
         switch (plane) { case 0: return v.x - x0; case 1: return x1 - v.x; case 2: return v.y - y0; default: return y1 - v.y; }
@@ -159,29 +196,29 @@ struct Builder {
         r.rgba = c;
         return r;
     }
-    void emit_raw(const GVert& a, const GVert& b, const GVert& c) {
-        if (g_nv + 3 > kMaxVerts) {
-            if (!g_full_logged) { re4dc_log("render: vertex array full (%d)\n", kMaxVerts); g_full_logged = true; }
+    void emit_idx(int a, int b, int c) {
+        if (g_ni + 3 > kMaxIdx) {
+            if (!g_full_logged) { re4dc_log("render: index array full (%d)\n", kMaxIdx); g_full_logged = true; }
             return;
         }
-        const int sl = list_slot(st.list);
-        if (!g_ndraws[sl]) return;
-        Draw& d = g_draws[sl][g_ndraws[sl] - 1];
-        if (d.first + d.count != g_nv) {
-            const int before = g_ndraws[sl];
+        if (!g_ndraws[slot]) return;
+        Draw& d = g_draws[slot][g_ndraws[slot] - 1];
+        if (d.first + d.count != g_ni) {
+            const int before = g_ndraws[slot];
             begin_draw();
-            if (g_ndraws[sl] == before) { ++g_tri_drops; return; }   // no draw for these vertices
+            if (g_ndraws[slot] == before) { ++g_tri_drops; return; }   // no draw for these indices
         }
-        g_v[g_nv++] = a; g_v[g_nv++] = b; g_v[g_nv++] = c;
-        g_draws[sl][g_ndraws[sl] - 1].count += 3;
+        g_i[g_ni++] = uint16_t(a); g_i[g_ni++] = uint16_t(b); g_i[g_ni++] = uint16_t(c);
+        g_draws[slot][g_ndraws[slot] - 1].count += 3;
     }
     void vertex(const GVert& v, bool eos) {
-        if (strip_n < 2) { strip[strip_n++] = v; }
+        const int i = push(v);
+        if (strip_n < 2) { strip[strip_n++] = i; }
         else {
             // strips alternate winding: keep every triangle in the strip's first winding
-            if (!parity) emit_tri(strip[0], strip[1], v); else emit_tri(strip[1], strip[0], v);
+            if (!parity) emit_tri(strip[0], strip[1], i); else emit_tri(strip[1], strip[0], i);
             parity = !parity;
-            strip[0] = strip[1]; strip[1] = v;
+            strip[0] = strip[1]; strip[1] = i;
         }
         if (eos) { strip_n = 0; parity = false; }
     }
@@ -258,8 +295,9 @@ void parse(const Scene& s) {
             }
             const uint32_t col = float_rgba(b.use_alpha ? b.face[0] : 1.0f, b.face[1], b.face[2], b.face[3]);
             a.rgba = bb.rgba = c.rgba = d.rgba = col;
-            b.emit_tri(a, bb, c);
-            b.emit_tri(a, c, d);
+            const int ia = b.push(a), ib = b.push(bb), ic = b.push(c), id = b.push(d);
+            b.emit_tri(ia, ib, ic);
+            b.emit_tri(ia, ic, id);
             p += 64;
             continue;
         }
@@ -419,6 +457,10 @@ void k3ds_render_init(void) {
         v = static_cast<GVert*>(linearAlloc(sizeof(GVert) * kMaxVerts));
         if (!v) re4dc_3ds_fatal("render: no linear memory for vertices");
     }
+    for (auto& x : g_ibo) {
+        x = static_cast<uint16_t*>(linearAlloc(sizeof(uint16_t) * kMaxIdx));
+        if (!x) re4dc_3ds_fatal("render: no linear memory for indices");
+    }
     k3ds_tex_init();
     re4dc_log("render: citro3d ready (%d vertices x 2)\n", kMaxVerts);
 }
@@ -486,7 +528,13 @@ static float fog_density(const Scene& s) {
     const int ex = int(int8_t(r & 0xff));
     return ldexpf(mant, ex);
 }
-static void apply_fog(const Scene& s) {
+namespace {
+uint32_t fog_alpha(float invw) {
+    const float f = fog_factor(*g_fog_scene, invw, g_fog_dens);
+    return uint32_t((1.0f - f) * 255.0f + 0.5f);
+}
+}
+[[maybe_unused]] static void apply_fog(const Scene& s) {
     const float dens = fog_density(s);
     for (int i = 0; i < g_ndraws[0]; ++i) {
         const Draw& d = g_draws[0][i];
@@ -532,11 +580,13 @@ volatile int g_title_rno = -1;
 volatile uint64_t g_title_us;
 
 void quad(float x0, float y0, float x1, float y1, uint32_t rgba) {
-    if (g_nv + 6 > kMaxVerts || g_ndraws[2] >= kMaxDraws) return;
+    if (g_nv + 4 > kMaxVerts || g_ni + 6 > kMaxIdx || g_ndraws[2] <= 0) return;
     GVert a{x0, y0, 1000.0f, 0, 0, rgba}, b{x1, y0, 1000.0f, 0, 0, rgba}, c{x1, y1, 1000.0f, 0, 0, rgba}, d{x0, y1, 1000.0f, 0, 0, rgba};
     Draw& dr = g_draws[2][g_ndraws[2] - 1];
-    g_v[g_nv++] = a; g_v[g_nv++] = b; g_v[g_nv++] = c;
-    g_v[g_nv++] = a; g_v[g_nv++] = c; g_v[g_nv++] = d;
+    const int v0 = g_nv;
+    g_v[g_nv++] = a; g_v[g_nv++] = b; g_v[g_nv++] = c; g_v[g_nv++] = d;
+    const uint16_t q[6] = {uint16_t(v0), uint16_t(v0 + 1), uint16_t(v0 + 2), uint16_t(v0), uint16_t(v0 + 2), uint16_t(v0 + 3)};
+    for (int k = 0; k < 6; ++k) g_i[g_ni++] = q[k];
     dr.count += 6;
 }
 float text_width(const char* t, float px) { return float(strlen(t)) * 6.0f * px - px; }
@@ -560,7 +610,7 @@ void credit_overlay(const Scene& s) {
     d.st.isp = 7u << 29;                            // depth: always
     d.st.tsp = (1u << 29) | (0u << 26) | (1u << 20); // src one, dst zero; vertex alpha
     d.st.clip = -1;
-    d.first = g_nv; d.count = 0;
+    d.first = g_ni; d.count = 0;
     const char* l1 = "3DS PORT BY HARDWARELANDIA";
     const char* l2 = "BASED ON RE4DC BY LAMB2K";
     const float px = 2.0f, cx = float(s.w) * 0.5f;
@@ -582,8 +632,9 @@ int k3ds_render_pending(void) {
     k3ds_render_stage = 1;
     dump_scene(s);
     const uint64_t t0 = k3ds_us();
-    g_v = g_vbo[g_vbo_i]; g_vbo_i ^= 1;
-    g_nv = 0; g_ndraws[0] = g_ndraws[1] = g_ndraws[2] = 0;
+    g_v = g_vbo[g_vbo_i]; g_i = g_ibo[g_vbo_i]; g_vbo_i ^= 1;
+    g_nv = 0; g_ni = 0;
+    g_fog_scene = s; g_fog_dens = fog_density(*s); g_ndraws[0] = g_ndraws[1] = g_ndraws[2] = 0;
     g_sw = float(s->w); g_sh = float(s->h);
     g_bars = 0;
     parse(*s);
@@ -601,7 +652,6 @@ int k3ds_render_pending(void) {
     }
     credit_overlay(*s);
     g_wide_frames = g_bars == 3 ? (g_wide_frames < 8 ? g_wide_frames + 1 : 8) : (g_wide_frames > 0 ? g_wide_frames - 1 : 0);
-    apply_fog(*s);
     const uint64_t t2 = k3ds_us(); k3ds_stage_us[1] += uint32_t(t2 - t1);
     k3ds_render_stage = 3;
     k3ds_tex_frame(s->frame);
@@ -610,6 +660,7 @@ int k3ds_render_pending(void) {
     for (int i = 0; i < g_nv; ++i) if (g_v[i].z > zmax && g_v[i].z < 1e7f) zmax = g_v[i].z;
     const float k = 1.0f / (zmax * 1.0001f);
     GSPGPU_FlushDataCache(g_v, sizeof(GVert) * size_t(g_nv));
+    GSPGPU_FlushDataCache(g_i, sizeof(uint16_t) * size_t(g_ni));
 
     const uint64_t t3 = k3ds_us(); k3ds_stage_us[2] += uint32_t(t3 - t2);
     k3ds_render_stage = 4;
@@ -642,7 +693,7 @@ int k3ds_render_pending(void) {
             k3ds_tex_deferred = false;
             apply(d.st, *s, xf);
             if (k3ds_tex_deferred) continue;   // its texture comes next frame: drawn untextured it would flash
-            C3D_DrawArrays(GPU_TRIANGLES, d.first, d.count);
+            C3D_DrawElements(GPU_TRIANGLES, d.count, C3D_UNSIGNED_SHORT, g_i + d.first);
         }
     k3ds_render_stage = 8;
     C3D_FrameEnd(0);

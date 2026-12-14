@@ -397,6 +397,20 @@ void cModel::partsMatCalc()
         PSMTXCopy(m, p->mat);
         p = p->pList;
     }
+#elif defined(__arm__)
+    // 3DS (v92): rotation (memoised RotMatrix), then translation, column scale and the copy to mat in one pass
+    for (p = pList; p; p = p->pList) {
+        MtxPtr m = p->l_mat;
+        RotMatrix(m, &p->ang);
+        const f32 sx = p->scale.x, sy = p->scale.y, sz = p->scale.z;
+        const f32 t[3] = {p->pos.x, p->pos.y, p->pos.z};
+        MtxPtr o = p->mat;
+        for (int i = 0; i < 3; ++i) {
+            const f32 r0 = m[i][0] * sx, r1 = m[i][1] * sy, r2 = m[i][2] * sz;
+            m[i][0] = r0; m[i][1] = r1; m[i][2] = r2; m[i][3] = t[i];
+            o[i][0] = r0; o[i][1] = r1; o[i][2] = r2; o[i][3] = t[i];
+        }
+    }
 #else
     for (p = pList; p; p = p->pList) {
         MtxPtr m = p->l_mat;

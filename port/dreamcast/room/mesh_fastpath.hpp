@@ -129,10 +129,24 @@ template<unsigned Checks,bool Fold=false>
 inline void transform_c(const Vertex12* __restrict in,unsigned count,
     pvr_vertex_t* __restrict cache,std::uint8_t* __restrict oc,const Constants& k){
     const AsmConstants& f=k.f;
+#if !defined(__sh__) && defined(__arm__)
+    // 3DS (v92): the matrix in registers for the whole meshlet; w = 1 folded (the column 3 terms are added as is)
+    const float m00=vp_host_xmtrx[0][0],m01=vp_host_xmtrx[0][1],m02=vp_host_xmtrx[0][2],m03=vp_host_xmtrx[0][3];
+    const float m10=vp_host_xmtrx[1][0],m11=vp_host_xmtrx[1][1],m12=vp_host_xmtrx[1][2],m13=vp_host_xmtrx[1][3];
+    const float m20=vp_host_xmtrx[2][0],m21=vp_host_xmtrx[2][1],m22=vp_host_xmtrx[2][2],m23=vp_host_xmtrx[2][3];
+    const float m30=vp_host_xmtrx[3][0],m31=vp_host_xmtrx[3][1],m32=vp_host_xmtrx[3][2],m33=vp_host_xmtrx[3][3];
+#endif
     do{
         VP_PREF(in+3);
+#if !defined(__sh__) && defined(__arm__)
+        const float ix=float(in->x),iy=float(in->y),iz=float(in->z);
+        const float x=m00*ix+m10*iy+m20*iz+m30, y=m01*ix+m11*iy+m21*iz+m31;
+        const float z=m02*ix+m12*iy+m22*iz+m32, w=m03*ix+m13*iy+m23*iz+m33;
+        (void)z;
+#else
         float x=float(in->x),y=float(in->y),z=float(in->z),w=1.0f;
         VP_FTRV(x,y,z,w);
+#endif
         // w<=0 only happens in depth-checked meshlets; those strips reach the
         // clipper, which never reads the cache. classify(): otherwise w>=near>0.
         const float inverse=1.0f/w;
