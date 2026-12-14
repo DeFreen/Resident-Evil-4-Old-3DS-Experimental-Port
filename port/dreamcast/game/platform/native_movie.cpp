@@ -1095,7 +1095,11 @@ int iterate(RouteMoviePictureTick tick,bool stepped){
 #endif
     if(stepped)return RE4DC_MOVIE_RUNNING;
     auto t=timer_us_gettime64();
-    while(re4dc_vi_retrace_count()==now&&timer_us_gettime64()-t<2000){} // ahead: wait (bounded) for the next field
+    while(re4dc_vi_retrace_count()==now&&timer_us_gettime64()-t<2000){
+#if defined(__arm__)
+        thd_pass();
+#endif
+    } // ahead: wait (bounded) for the next field
     m.sum_idle+=timer_us_gettime64()-t;
     if(m.starve_since&&!m.pending&&m.frames<m.expected_frames){
         m.pending=decode_next();

@@ -175,6 +175,11 @@ void VIWaitForRetrace(void)
     u32 start = g_retraceCount;
     while (g_retraceCount == start) {
         // the vblank interrupt advances the count; nothing else to do
+#if defined(__arm__)
+        // 3DS: a spin here (main thread, above the game's tasks) took the whole application core every frame:
+        // the tasks only ran in what was left. Sleep instead (0.1 ms steps).
+        thd_pass();
+#endif
     }
 }
 
