@@ -1,0 +1,3 @@
+#define RE4DC_TA_HASH 0
+#define RE4DC_TA_BIN_DIAG 0
+#define RE4DC_TA_MATERIAL_DIAG 0

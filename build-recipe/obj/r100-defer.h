@@ -1,0 +1,1 @@
+#define RE4DC_R100_DEFER_EVENTS 0

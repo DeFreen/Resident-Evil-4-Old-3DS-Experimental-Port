@@ -1,0 +1,1 @@
+#define RE4DC_MODEL_ROOM_STRIPS 1

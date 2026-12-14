@@ -1,0 +1,3 @@
+#define RE4DC_DVD_WAIT 1
+#define RE4DC_DVD_FDCACHE 0
+#define RE4DC_IO_SERIAL 1

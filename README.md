@@ -43,7 +43,7 @@ Os registros ficam em `sdmc:/3ds/re4dc-3ds/re4dc-3ds.log` e `watch.txt`.
 
 `port/3ds/build.py` refaz os comandos de compilação gravados da build de Dreamcast (`build-recipe/`) com clang 18
 para ARMv6K (hard-float, VFPv2), linka com ld.lld e gera o `.3dsx` com o 3dsxtool, sobre devkitARM/libctru/citro3d.
-Os caminhos ficam em `port/3ds/toolchain.json`.
+Os caminhos ficam em `port/3ds/toolchain.json` (`record_dir` deve apontar para a pasta `build-recipe/` deste repositório).
 
 ```sh
 python3 port/3ds/build.py -j 2

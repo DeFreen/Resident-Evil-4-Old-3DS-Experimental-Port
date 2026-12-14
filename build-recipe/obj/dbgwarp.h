@@ -1,0 +1,2 @@
+#define RE4DC_DBG_WARP 0
+#define RE4DC_STALL_DIAG 0

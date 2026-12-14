@@ -1,0 +1,1 @@
+#define RE4DC_DEBUG_PAD 0

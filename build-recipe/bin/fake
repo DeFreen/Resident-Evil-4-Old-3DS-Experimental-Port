@@ -1,0 +1,8 @@
+#!/bin/bash
+echo "$(pwd)	$(basename $0)	$*" >> /home/claude/fakedc/log.txt
+for a in "$@"; do [ "$a" = -dumpversion ] && { echo 14.2.0; exit 0; }; done
+out=""; prev=""
+for a in "$@"; do [ "$prev" = "-o" ] && out="$a"; prev="$a"; done
+if [ -n "$out" ] && [ "$out" != /dev/null ]; then mkdir -p "$(dirname "$out")"; : > "$out"; fi
+case "$(basename $0)" in *-c++filt) cat; exit 0;; *-nm) for a in "$@"; do case "$a" in *libkallisti.a) printf "00000000 T _pvr_set_vbuf_doublebuf\n00000000 T _pvr_present_async\n00000000 T _pvr_present_wait\n00000000 T _pvr_present_pending\n00000000 T _pvr_set_manual_flip\n00000000 T _pvr_resolve_frame\n";; esac; done; exit 0;; *-x|*-size|*-readelf|*-objdump) exit 0;; esac
+exit 0

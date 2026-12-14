@@ -1,0 +1,1 @@
+#define RE4DC_POISON_RAM 0

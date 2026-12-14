@@ -1,0 +1,1 @@
+wep02 em23 em26 em28 em21 em2a em29 em2e em27 em18 em24 pl0f:ovl em2f:ovl em22:ovl em2b:ovl pl11:ovl pl14:ovl em3b:ovl em35:ovl wep01 wep07 wep09 wep11 wep13 wep19 wep04:ovl st1_0:ovl st1_1:ovl st1_2:ovl st1_3:ovl st2_0:ovl Sscrn:ovl em10g=em12+em15+em13+em17+em11+em16

@@ -1,0 +1,1 @@
+#define RE4DC_AICA_AUDIO 1

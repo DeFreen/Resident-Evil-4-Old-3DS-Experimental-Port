@@ -1,0 +1,1 @@
+#define RE4DC_EVENT_FILES 1

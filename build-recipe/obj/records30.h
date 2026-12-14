@@ -1,0 +1,1 @@
+#define RE4DC_FRONT_TEXOBJ 0
