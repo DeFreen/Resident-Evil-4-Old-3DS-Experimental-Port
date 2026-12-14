@@ -82,7 +82,9 @@ void k3ds_pvr_boot(void) {
     if (!re4dc_pvr_vram) re4dc_3ds_fatal("PVR RAM: no 8 MiB of linear memory");
     memset(re4dc_pvr_vram, 0, kVramSize);
     for (auto& s : g_scene) {
-        s.data = static_cast<uint8_t*>(memalign(32, kCapture));
+        // v81: linear memory (spare after the village loads), so the newlib heap keeps room for threads and files
+        s.data = static_cast<uint8_t*>(linearMemAlign(kCapture, 32));
+        if (!s.data) s.data = static_cast<uint8_t*>(memalign(32, kCapture));
         if (!s.data) re4dc_3ds_fatal("PVR: no memory for the TA capture");
     }
     g_staging = static_cast<uint8_t*>(memalign(32, kStaging));

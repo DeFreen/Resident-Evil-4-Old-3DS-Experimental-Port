@@ -432,6 +432,7 @@ void* fs_mmap(file_t h) {
         x->map = static_cast<uint8_t*>(memalign(32, size_t(n) + 32));
         const off_t p = fs_tell(h);
         fs_seek(h, 0, SEEK_SET);
+        if (!x->map) re4dc_log("fs_mmap: NO MEMORY for %ld bytes\n", long(n));
         if (!x->map || fs_read(h, x->map, size_t(n)) != n) { free(x->map); x->map = nullptr; }
         fs_seek(h, p, SEEK_SET);
     }

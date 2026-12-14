@@ -24,7 +24,17 @@ extern "C" void __real_re4dc_log(const char* fmt, ...);
 // The game runs on the main thread: give it the stack a KOS main thread has room for.
 extern "C" { u32 __stacksize__ = 1024 * 1024; }
 
-extern "C" { uintptr_t re4dc_3ds_mem_top; void k3ds_install_exc(void); }
+extern "C" { uintptr_t re4dc_3ds_mem_top; void k3ds_install_exc(void); void re4dc_log(const char*, ...); }
+// The game's arena takes all of the heap but a few KiB; the newlib heap (thread stacks, mapped files, the C
+// library) then ran out in the village (heap_free 0 KiB) just before the console froze. Hold this much back.
+static void* g_kos_reserve;
+constexpr size_t kKosReserve = 2560u << 10;
+extern "C" void k3ds_after_arena(void) {
+    if (!g_kos_reserve) return;
+    free(g_kos_reserve);
+    g_kos_reserve = nullptr;
+    re4dc_log("kos3ds: %u KiB of heap kept for KOS/newlib\n", unsigned(kKosReserve >> 10));
+}
 
 namespace {
 SdFile* g_logf;
@@ -395,7 +405,7 @@ int main(int, char**) {
         re4dc_3ds_fatal("disc image not found");
     }
     // helper threads on the system core (the game keeps the application core)
-    APT_SetAppCpuTimeLimit(80);
+    APT_SetAppCpuTimeLimit(50);   // v81: was 80; the system modules (FS, GSP, Wi-Fi) live on this core
     Thread vb = threadCreate(vblank_thread, nullptr, 16 * 1024, 0x18, 1, true);
     Thread pr = threadCreate(presenter_thread, nullptr, 64 * 1024, 0x28, 1, true);
     threadCreate(watchdog_thread, nullptr, 16 * 1024, 0x19, 0, true);
@@ -407,6 +417,7 @@ int main(int, char**) {
     svcSetThreadPriority(CUR_THREAD_HANDLE, 0x30);
     k3ds_install_exc();
     re4dc_3ds_status("re4dc 3DS: jogo rodando");
+    g_kos_reserve = malloc(kKosReserve);   // freed once the game has its arena: newlib heap headroom (v81)
     const int rv = re4dc_game_main();
     re4dc_3ds_printf("game main returned %d\n", rv);
     arch_exit();

@@ -8,6 +8,9 @@
 // consequences. The frame-buffer and FIFO regions (0x80460000, 0x803F0000)
 // are not carved: the Dreamcast renderer owns its own.
 #include <kos.h>
+#if defined(__arm__)
+extern "C" void k3ds_after_arena(void);
+#endif
 #include <malloc.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -123,6 +126,9 @@ void re4dc_mem_init(void)
         }
         want -= step;
     }
+#if defined(__arm__)
+    k3ds_after_arena();
+#endif
     if (!p) {
         printf("re4dc_mem_init: no arena (need %lu)\n", fixed + kMinHeap);
         arch_exit();
