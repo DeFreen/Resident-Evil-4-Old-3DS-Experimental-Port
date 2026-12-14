@@ -18,7 +18,7 @@ namespace {
 constexpr int kVoices = 64;
 constexpr int kRate = 32728;
 constexpr int kFrames = 512;                    // per DSP buffer (~16 ms)
-constexpr int kBuffers = 4;
+constexpr int kBuffers = 6;   // v90: more slack for the mixer on the shared core
 constexpr uint32_t kRamMask = (2u << 20) - 1;
 
 enum Fmt : uint8_t { kPcm16 = 0, kPcm8 = 1, kAdpcm = 2, kAdpcmLong = 3 };
@@ -247,8 +247,10 @@ void k3ds_audio_init(void) {
         g_wb[b].status = NDSP_WBUF_DONE;
     }
     g_ready = true;
-    // core 0 just above the game tasks (0x30..0x35), below the disc readers (0x2a)
-    if (!threadCreate(mixer_thread, nullptr, 16 * 1024, 0x2b, 0, true))
+    // v90: the mixer (~10% of a core in play) on the system core, which the game leaves idle; core 0 as before
+    // when core 1 is not available
+    if (threadCreate(mixer_thread, nullptr, 16 * 1024, 0x20, 1, true)) re4dc_log("audio: mixer on core 1\n");
+    else if (!threadCreate(mixer_thread, nullptr, 16 * 1024, 0x2b, 0, true))
         re4dc_log("audio: mixer thread failed\n");
     else
         re4dc_log("audio: ndsp %d Hz stereo, %d voices\n", kRate, kVoices);
