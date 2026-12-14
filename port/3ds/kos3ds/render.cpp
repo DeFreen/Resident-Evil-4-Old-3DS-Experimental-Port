@@ -571,6 +571,7 @@ extern "C" void k3ds_title_tick(int rno) { g_title_rno = rno; g_title_us = k3ds_
 
 // One scene: parse, then draw OP, PT, TR. Returns 1 when a frame was drawn.
 volatile int k3ds_render_stage, k3ds_render_detail;   // hang diagnostics (launcher.cpp heartbeat)
+volatile uint32_t k3ds_stage_us[5];   // per-stage time since the watchdog last read it: parse, fog, tex, gpu, vblank
 int k3ds_render_pending(void) {
     Scene* s = k3ds_scene_take();
     if (!s) return 0;
@@ -582,6 +583,7 @@ int k3ds_render_pending(void) {
     g_sw = float(s->w); g_sh = float(s->h);
     g_bars = 0;
     parse(*s);
+    const uint64_t t1 = k3ds_us(); k3ds_stage_us[0] += uint32_t(t1 - t0);
     k3ds_render_stage = 2;
     {
         static unsigned n, mv, md[3], drops0, tris0;
@@ -596,6 +598,7 @@ int k3ds_render_pending(void) {
     credit_overlay(*s);
     g_wide_frames = g_bars == 3 ? (g_wide_frames < 8 ? g_wide_frames + 1 : 8) : (g_wide_frames > 0 ? g_wide_frames - 1 : 0);
     apply_fog(*s);
+    const uint64_t t2 = k3ds_us(); k3ds_stage_us[1] += uint32_t(t2 - t1);
     k3ds_render_stage = 3;
     k3ds_tex_frame(s->frame);
     // the depth scale: z_ndc = -k / w, k = 1 / (the largest 1/w in the frame)
@@ -604,6 +607,7 @@ int k3ds_render_pending(void) {
     const float k = 1.0f / (zmax * 1.0001f);
     GSPGPU_FlushDataCache(g_v, sizeof(GVert) * size_t(g_nv));
 
+    const uint64_t t3 = k3ds_us(); k3ds_stage_us[2] += uint32_t(t3 - t2);
     k3ds_render_stage = 4;
     C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
     const uint32_t bg = 0xff | (uint32_t(s->bg[2] * 255.0f) << 8) | (uint32_t(s->bg[1] * 255.0f) << 16) |
@@ -639,6 +643,7 @@ int k3ds_render_pending(void) {
     k3ds_render_stage = 8;
     C3D_FrameEnd(0);
     k3ds_render_stage = 0;
+    k3ds_stage_us[3] += uint32_t(k3ds_us() - t3);
     k3ds_scene_done(s, k3ds_us() - t0);
     return 1;
 }

@@ -120,6 +120,7 @@ void draw_console() {
 
 // ------------------------------------------------------------------------------------------- helper threads
 extern "C" void k3ds_set_runfast(void);
+extern "C" volatile uint32_t k3ds_stage_us[5];
 void vblank_thread(void*) {
     k3ds_set_runfast();
     // A steady 60 Hz from the system tick (not the GSP event: Azahar can leave it asleep while a homebrew boots).
@@ -130,7 +131,7 @@ void vblank_thread(void*) {
         if (wait > 0) svcSleepThread(wait * 1000000000LL / SYSCLOCK_ARM11);
         next += period;
         if (int64_t(svcGetSystemTick() - next) > int64_t(period) * 4) next = svcGetSystemTick() + period;  // fell behind
-        k3ds_vblank_dispatch();
+        { const uint64_t v0 = k3ds_us(); k3ds_vblank_dispatch(); k3ds_stage_us[4] += uint32_t(k3ds_us() - v0); }
     }
 }
 
@@ -207,6 +208,14 @@ void watchdog_thread(void*) {
                                  double(now) / 1e6, frames / secs, frames ? render_us / 1000.0 / frames : 0.0, reads,
                                  io_us / 1000, int(k3ds_render_stage), int(k3ds_render_detail), unsigned(linearSpaceFree() >> 10),
                                  unsigned(mallinfo().fordblks >> 10));
+                {
+                    uint32_t st[5];
+                    for (int i = 0; i < 5; ++i) { st[i] = k3ds_stage_us[i]; k3ds_stage_us[i] = 0; }
+                    const double fr = frames ? double(frames) : 1.0;
+                    n += snprintf(wbuf + n, sizeof wbuf - n, "stages ms/frame: parse %.1f fog %.1f tex %.1f gpu %.1f; vblank %.0f ms/s; main %s\n",
+                                  st[0] / 1000.0 / fr, st[1] / 1000.0 / fr, st[2] / 1000.0 / fr, st[3] / 1000.0 / fr,
+                                  st[4] / 1000.0 / secs, "");
+                }
                 n += k3ds_thread_table(wbuf + n, int(sizeof wbuf) - n);
                 n += k3ds_io_files(wbuf + n, int(sizeof wbuf) - n);
                 for (int r = 0; r < 12 && n < int(sizeof wbuf) - 80; ++r) {   // the main thread's top samples
