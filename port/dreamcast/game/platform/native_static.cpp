@@ -1,3 +1,8 @@
+#if defined(__arm__)
+#define K3DS_LOD_MUL 2.5f   // 3DS: coarser scenery LOD (distant clusters switch to their far levels sooner)
+#else
+#define K3DS_LOD_MUL 1.0f
+#endif
 #ifndef RE4DC_WORLD_PREPARED09
 #define RE4DC_WORLD_PREPARED09 0
 #endif
@@ -5649,7 +5654,7 @@ int mesh_submit(const Re4dcModelPart& p){
         const float px=px_x>px_y?px_x:px_y;
         d.part_index=unsigned(part-v.package.parts());
 #if RE4DC_QUALITY
-        d.lod_scale=std::sqrt(scale)*px/re4dc_quality()->lod_px;   // Standard: 5 px (RQ_LOD_COARSE)
+        d.lod_scale=std::sqrt(scale)*px/(re4dc_quality()->lod_px*K3DS_LOD_MUL);   // Standard: 5 px (RQ_LOD_COARSE)
 #else
         d.lod_scale=std::sqrt(scale)*px/float(RE4DC_MESH_LOD_PX);
 #endif
@@ -8798,7 +8803,7 @@ int ps2_pass(unsigned pass,float zfar){
     const float px_x=RE4DC_SCREEN_HALF_WF*std::fabs(P[1]),px_y=RE4DC_SCREEN_HALF_HF*std::fabs(P[3]);
     const float px=px_x>px_y?px_x:px_y;
 #if RE4DC_QUALITY
-    const float lod_px=re4dc_quality()->lod_px;
+    const float lod_px=re4dc_quality()->lod_px*K3DS_LOD_MUL;
 #else
     const float lod_px=float(RE4DC_MESH_LOD_PX);
 #endif

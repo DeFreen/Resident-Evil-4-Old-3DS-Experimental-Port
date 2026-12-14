@@ -16,7 +16,7 @@ extern "C" void re4dc_log(const char* fmt, ...);
 namespace {
 constexpr int kSlots = 1024;
 constexpr uint32_t kBudget = 12u << 20;        // decoded bytes kept in linear memory
-constexpr uint32_t kMaxDim = 512;              // larger textures are halved (memory; the top screen is 400x240)
+constexpr uint32_t kMaxDim = 256;   // v82: 256 on the Old 3DS (was 512)              // larger textures are halved (memory; the top screen is 400x240)
 
 struct Entry {
     bool used;
