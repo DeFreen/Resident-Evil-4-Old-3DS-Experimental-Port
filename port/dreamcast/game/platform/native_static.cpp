@@ -3837,7 +3837,21 @@ struct MeshDraw : Emitter {
         if(!k3ds_gpu_scenery || !sq || !base || !l.vertex_count || !k.lut)return false;
         const float bmin[3]={float(l.bounds_min[0]),float(l.bounds_min[1]),float(l.bounds_min[2])};
         const float bmax[3]={float(l.bounds_max[0]),float(l.bounds_max[1]),float(l.bounds_max[2])};
-        if(re4dc::vp::classify(bmin,bmax,mvq,p.projection,p.viewport,near,far)!=re4dc::vp::kChecksNone)return false;
+        const unsigned cls=re4dc::vp::classify(bmin,bmax,mvq,p.projection,p.viewport,near,far);
+        if(cls==re4dc::vp::kChecksAll)return false;   // near / far plane: the CPU clipper
+        if(cls!=re4dc::vp::kChecksNone){
+            // v94: crossing a screen edge only. The GPU takes it when every corner of the box projects in front of
+            // the camera and within one screen of the picture (the PICA's guard band); else the CPU clipper.
+            for(unsigned c=0;c<8;++c){
+                const float x=(c&1)?bmax[0]:bmin[0],y=(c&2)?bmax[1]:bmin[1],z=(c&4)?bmax[2]:bmin[2];
+                const float X=vp_host_xmtrx[0][0]*x+vp_host_xmtrx[1][0]*y+vp_host_xmtrx[2][0]*z+vp_host_xmtrx[3][0];
+                const float Y=vp_host_xmtrx[0][1]*x+vp_host_xmtrx[1][1]*y+vp_host_xmtrx[2][1]*z+vp_host_xmtrx[3][1];
+                const float W=vp_host_xmtrx[0][3]*x+vp_host_xmtrx[1][3]*y+vp_host_xmtrx[2][3]*z+vp_host_xmtrx[3][3];
+                if(!(W>near))return false;
+                const float sx=X/W,sy=Y/W;
+                if(!(sx>-RE4DC_SCREEN_WF && sx<2.0f*RE4DC_SCREEN_WF && sy>-RE4DC_SCREEN_HF && sy<2.0f*RE4DC_SCREEN_HF))return false;
+            }
+        }
         const std::uint8_t* sb=package.strip_begin(l);
         std::uint32_t w[32];
         std::memset(w,0,sizeof w);
