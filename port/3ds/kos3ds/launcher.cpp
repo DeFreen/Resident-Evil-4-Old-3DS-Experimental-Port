@@ -121,6 +121,7 @@ void draw_console() {
 // ------------------------------------------------------------------------------------------- helper threads
 extern "C" void k3ds_set_runfast(void);
 extern "C" volatile uint32_t k3ds_stage_us[5];
+extern "C" volatile uint32_t k3ds_mix_ticks;
 void vblank_thread(void*) {
     k3ds_set_runfast();
     // A steady 60 Hz from the system tick (not the GSP event: Azahar can leave it asleep while a homebrew boots).
@@ -212,9 +213,10 @@ void watchdog_thread(void*) {
                     uint32_t st[5];
                     for (int i = 0; i < 5; ++i) { st[i] = k3ds_stage_us[i]; k3ds_stage_us[i] = 0; }
                     const double fr = frames ? double(frames) : 1.0;
-                    n += snprintf(wbuf + n, sizeof wbuf - n, "stages ms/frame: parse %.1f fog %.1f tex %.1f gpu %.1f; vblank %.0f ms/s; main %s\n",
+                    n += snprintf(wbuf + n, sizeof wbuf - n, "stages ms/frame: parse %.1f fog %.1f tex %.1f gpu %.1f; vblank %.0f ms/s; mixer %.0f ms/s%s\n",
                                   st[0] / 1000.0 / fr, st[1] / 1000.0 / fr, st[2] / 1000.0 / fr, st[3] / 1000.0 / fr,
-                                  st[4] / 1000.0 / secs, "");
+                                  st[4] / 1000.0 / secs, double(k3ds_mix_ticks) * 1000.0 / SYSCLOCK_ARM11 / secs, "");
+                    k3ds_mix_ticks = 0;
                 }
                 n += k3ds_thread_table(wbuf + n, int(sizeof wbuf) - n);
                 n += k3ds_io_files(wbuf + n, int(sizeof wbuf) - n);

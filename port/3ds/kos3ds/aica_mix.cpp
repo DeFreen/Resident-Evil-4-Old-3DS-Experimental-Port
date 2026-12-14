@@ -45,7 +45,10 @@ struct Voice {
     int16_t last;
 };
 Voice g_v[kVoices];
-volatile u64 g_mix_enter;   // system tick at which the running mix() took the lock (0: not inside)
+volatile u64 g_mix_enter;
+}
+extern "C" { volatile uint32_t k3ds_mix_ticks; }
+namespace {   // system tick at which the running mix() took the lock (0: not inside)
 LightLock g_lock = 1;
 bool g_ready;
 ndspWaveBuf g_wb[kBuffers];
@@ -210,7 +213,7 @@ void mixer_thread(void*) {
             ndspWaveBuf& w = g_wb[b];
             if (w.status == NDSP_WBUF_QUEUED || w.status == NDSP_WBUF_PLAYING) continue;
             int16_t* pcm = g_pcm + b * kFrames * 2;
-            mix(pcm, kFrames);
+            { const uint64_t m0 = svcGetSystemTick(); mix(pcm, kFrames); k3ds_mix_ticks += uint32_t(svcGetSystemTick() - m0); }
             DSP_FlushDataCache(pcm, kFrames * 4);
             ndspChnWaveBufAdd(0, &w);
             break;

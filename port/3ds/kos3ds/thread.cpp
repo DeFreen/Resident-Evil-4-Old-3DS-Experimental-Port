@@ -125,7 +125,18 @@ void entry(void* arg) {
 // Hang diagnostics: where each thread last went to sleep (the game-side caller of the wait).
 volatile uintptr_t g_wait_ra[64];
 volatile uint32_t g_wait_cnt[64];   // waits entered per thread: a RUNNING thread whose count stands still is spinning
-#define release_for_wait() (t_self ? (void)(g_wait_ra[unsigned(t_self->tid) & 63] = uintptr_t(__builtin_return_address(0)), ++g_wait_cnt[unsigned(t_self->tid) & 63]) : (void)0, k3ds_irq_release_all())
+// Run time per thread (v85 profiling): from the return of a wait to the next wait, wall clock.
+extern "C" uint64_t k3ds_us(void);
+volatile uint32_t g_run_us[64];
+volatile uint64_t g_resume_us[64];
+static inline void acct_wait(void) {
+    if (!t_self) return;
+    const unsigned t = unsigned(t_self->tid) & 63;
+    const uint64_t r = g_resume_us[t];
+    if (r) { g_run_us[t] += uint32_t(k3ds_us() - r); g_resume_us[t] = 0; }
+}
+static inline void acct_resume(void) { if (t_self) g_resume_us[unsigned(t_self->tid) & 63] = k3ds_us(); }
+#define release_for_wait() (t_self ? (void)(acct_wait(), g_wait_ra[unsigned(t_self->tid) & 63] = uintptr_t(__builtin_return_address(0)), ++g_wait_cnt[unsigned(t_self->tid) & 63]) : (void)0, k3ds_irq_release_all())
 }  // namespace
 
 namespace {
@@ -224,6 +235,7 @@ int k3ds_irq_release_all(void) {
 }
 void k3ds_irq_reacquire(int depth) {
     while (t_irq_depth < depth) { RecursiveLock_Lock(&g_irq); if (!t_irq_depth) irq_boost(); ++t_irq_depth; }
+    acct_resume();
     die_if_killed();
 }
 void k3ds_irq_lock_enter(void) {
@@ -563,8 +575,9 @@ int k3ds_thread_table(char* b, int cap) {
     auto line = [&](int tid, const char* label, int state, s32 prio) {
         if (n >= cap - 1) return;
         const unsigned t = unsigned(tid) & 63;
-        n += snprintf(b + n, size_t(cap - n), " tid %2d %-14.14s st %d pr %02lx waits %8lu ra %08lx\n", tid, label, state,
-                      (unsigned long)prio, (unsigned long)g_wait_cnt[t], (unsigned long)g_wait_ra[t]);
+        const unsigned run = g_run_us[t] / 1000u; g_run_us[t] = 0;
+        n += snprintf(b + n, size_t(cap - n), " tid %2d %-14.14s st %d pr %02lx waits %8lu ra %08lx run %5u ms\n", tid, label, state,
+                      (unsigned long)prio, (unsigned long)g_wait_cnt[t], (unsigned long)g_wait_ra[t], run);
     };
     s32 mp = 0;
     svcGetThreadPriority(&mp, CUR_THREAD_HANDLE);

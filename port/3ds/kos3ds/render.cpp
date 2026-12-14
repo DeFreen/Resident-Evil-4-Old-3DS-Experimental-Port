@@ -468,14 +468,14 @@ static float fog_factor(const Scene& s, float invw, float density) {
     float z = density / invw;
     if (z < 1.0f) z = 1.0f;
     if (z > 255.9999f) z = 255.9999f;
-    int e = 0;
-    float m = frexpf(z, &e);            // z = m * 2^e, m in [0.5, 1)
-    m = m * 32.0f - 16.0f;              // z / 2^(e-1) * 16 - 16, in [0, 16)
-    const int ex = e - 1;
-    int i = int(m) + ex * 16;
+    // z = 2^ex * (1 + f): table index ex*16 + int(16 f), fraction from the next mantissa bits (no frexpf)
+    uint32_t bits; memcpy(&bits, &z, 4);
+    const int ex = int((bits >> 23) & 0xff) - 127;
+    const uint32_t man = bits & 0x7fffff;
+    int i = ex * 16 + int(man >> 19);
     if (i < 0) i = 0;
     if (i > 127) i = 127;
-    const float fr = m - float(int(m));
+    const float fr = float(man & 0x7ffff) * (1.0f / 524288.0f);
     const uint32_t ent = s.fog_table[i];
     const float hi = float((ent >> 8) & 0xff), lo = float(ent & 0xff);
     return (hi + (lo - hi) * fr) * (1.0f / 255.0f);
@@ -491,9 +491,13 @@ static void apply_fog(const Scene& s) {
     for (int i = 0; i < g_ndraws[0]; ++i) {
         const Draw& d = g_draws[0][i];
         const uint32_t fc = (d.st.tsp >> 22) & 3;
+        if (fc != 0 && fc != 3) {   // no fog on this draw: opaque alpha only
+            for (int k = d.first; k < d.first + d.count; ++k) g_v[k].rgba |= 0xff000000u;
+            continue;
+        }
         for (int k = d.first; k < d.first + d.count; ++k) {
             uint32_t a = 255;
-            if (fc == 0 || fc == 3) {
+            {
                 const float f = fog_factor(s, g_v[k].z, dens);
                 a = uint32_t((1.0f - f) * 255.0f + 0.5f);
             }
