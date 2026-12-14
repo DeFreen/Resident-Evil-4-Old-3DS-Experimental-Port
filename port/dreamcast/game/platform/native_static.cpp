@@ -7,6 +7,7 @@
 extern "C" int k3ds_gpu_scenery;   // kos3ds render.cpp; 0 with sdmc:/3ds/re4dc-3ds/gpu_off.txt
 extern "C" volatile float k3ds_fog_w_full;   // kos3ds pvr.cpp: depth of complete table fog (0: none)
 extern "C" int k3ds_far_cull;      // kos3ds launcher: 0 with sdmc:/3ds/re4dc-3ds/nocull.txt
+extern "C" float k3ds_draw_far;    // kos3ds pvr.cpp: draw distance in mm (0: the game's fog)
 #endif
 #ifndef RE4DC_WORLD_PREPARED09
 #define RE4DC_WORLD_PREPARED09 0
@@ -3839,7 +3840,7 @@ struct MeshDraw : Emitter {
     // v95 draw distance: a meshlet whose nearest corner lies beyond complete table fog shows only the fog colour
     // (the background): skipped. sdmc:/3ds/re4dc-3ds/nocull.txt turns it off.
     bool far_cull(const RE4DC_SCENERY_RECORD& l){
-        const float wf=k3ds_fog_w_full;
+        const float wf=k3ds_draw_far>0.0f?k3ds_draw_far:k3ds_fog_w_full;
         if(!k3ds_far_cull || !(wf>0.0f))return false;
         float wmin=3.0e38f;
         for(unsigned c=0;c<8;++c){

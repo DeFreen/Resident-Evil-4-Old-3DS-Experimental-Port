@@ -24,6 +24,7 @@
 // more than 20 m every third (staggered by model). sdmc:/3ds/re4dc-3ds/noanimlod.txt turns it off.
 extern "C" volatile u32 k3ds_game_frame;
 extern "C" int k3ds_anim_lod;
+extern "C" float k3ds_draw_far;
 static inline bool k3ds_anim_skip(const cModel* m)
 {
     if (!k3ds_anim_lod) {
@@ -32,10 +33,11 @@ static inline bool k3ds_anim_skip(const cModel* m)
     const Vec& c = CamCtrl.camera.param.pos;
     const f32 dx = m->pos.x - c.x, dy = m->pos.y - c.y, dz = m->pos.z - c.z;
     const f32 d2 = dx * dx + dy * dy + dz * dz;
-    if (!(d2 > 1.0e8f)) {
+    const f32 far = k3ds_draw_far > 0.0f ? k3ds_draw_far : 10000.0f;
+    if (!(d2 > far * far)) {
         return false;
     }
-    const u32 stride = d2 > 4.0e8f ? 3u : 2u;
+    const u32 stride = d2 > 4.0f * far * far ? 3u : 2u;
     return ((k3ds_game_frame + (u32(reinterpret_cast<unsigned long>(m)) >> 5)) % stride) != 0;
 }
 #endif

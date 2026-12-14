@@ -258,6 +258,8 @@ void k3ds_perf_take(uint32_t* wait_us, uint32_t* render_us) {
 uint32_t k3ds_frame_count(void) { return uint32_t(pvr_state.frame_count); }
 volatile uint32_t k3ds_game_frame;   // v95: scenes the game finished (its frame number, for the animation LOD)
 volatile float k3ds_fog_w_full;      // v95: see pvr_scene_finish
+float k3ds_draw_far = 7000.0f;       // v96: draw distance in mm (0: the game's own); launcher reads distancia.txt
+float k3ds_fog_start = 3000.0f;
 
 // ------------------------------------------------------------------------------------------------ scenes
 void pvr_scene_begin(void) {
@@ -325,6 +327,21 @@ int pvr_scene_finish(void) {
     for (int i = 0; i < 128; ++i) s.fog_table[i] = re4dc_pvr_regs[(0x200 / 4) + i];
     s.frame = uint32_t(pvr_state.frame_count);
     ++k3ds_game_frame;
+    if (k3ds_draw_far > 0.0f) {
+        // v96: table fog from fog_start to the draw distance hides where the scenery stops.
+        // density 131/128 * 2^-10 (~1/1000): w 1 m .. 256 m spans the table; f = 1 beyond the draw distance.
+        s.fog_density = (131u << 8) | uint8_t(int8_t(-10));
+        const float dens = ldexpf(131.0f / 128.0f, -10);
+        for (int i = 0; i < 128; ++i) {
+            auto f_at = [&](float idx) {
+                const float w = exp2f(idx / 16.0f) / dens;
+                float f = (w - k3ds_fog_start) / (k3ds_draw_far - k3ds_fog_start);
+                return f < 0.0f ? 0.0f : f > 1.0f ? 1.0f : f;
+            };
+            const uint32_t hi = uint32_t(f_at(float(i)) * 255.0f + 0.5f), lo = uint32_t(f_at(float(i + 1)) * 255.0f + 0.5f);
+            s.fog_table[i] = (hi << 8) | lo;
+        }
+    }
     {   // v95 draw distance: the depth (w) from which the table fog is complete (f >= 0.99 for every entry after
         // it): scenery wholly beyond it shows only the fog colour (native_static.cpp far_cull). 0: none.
         int full = -1;

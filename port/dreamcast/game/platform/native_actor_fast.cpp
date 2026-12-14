@@ -6649,10 +6649,14 @@ void abc_verify(Part& e, const Records& r, unsigned nv, const PosConst& k, bool 
 }
 }  // namespace
 #endif
+#include "k3ds_far.h"
 #if RE4DC_NATIVE_FE_CONTINUATION
 static int actor_submit_impl(const Re4dcModelPart* part,Frame* explicit_frame,NativeContinuationProgress* progress) {
 #else
 extern "C" int re4dc_actor_submit(const Re4dcModelPart* part) {
+#endif
+#if defined(__arm__)
+    if (k3ds_part_far(part)) { re4dc_model_result(0, 0, 0); return 1; }
 #endif
 #if defined(RE4DC_DRAW_SETUP_AUDIT) && RE4DC_DRAW_SETUP_AUDIT
     re4dc::dsa24::Scope dsa_part(re4dc::dsa24::ModelList);

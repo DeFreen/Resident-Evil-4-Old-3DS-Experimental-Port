@@ -64,6 +64,7 @@ int g_ni;
 uint8_t g_oc[kMaxVerts];                  // per vertex: guard-band outcode (1 2 4 8), 0x80 invalid
 float g_fog_dens;                         // this scene's fog density (for fog_alpha)
 const Scene* g_fog_scene;
+float g_cull_invw;                        // v96: 1 / draw distance (0: off)
 uint32_t fog_alpha(float invw);
 bool g_full_logged;
 uint32_t g_clip[4];                       // the last user tile clip, in tiles
@@ -152,6 +153,8 @@ struct Builder {
                 if (ly >= g_sh * 0.875f - 2.0f && hy >= g_sh - 1.0f) g_bars |= 2;
             }
         }
+        // v96 draw distance: opaque / punch-through triangles wholly beyond it (fully fogged) are not drawn
+        if (slot != 2 && g_cull_invw > 0.0f && a.z < g_cull_invw && b.z < g_cull_invw && c.z < g_cull_invw) return;
         if (!(oa | ob | ocx)) { emit_idx(ia, ib, ic); return; }
         if (oa & ob & ocx) return;   // wholly outside one guard edge: nothing of it can show
         // The PICA does not clip against the screen edges: a triangle reaching far off screen (the ground near the
@@ -806,7 +809,8 @@ int k3ds_render_pending(void) {
     const uint64_t t0 = k3ds_us();
     g_v = g_vbo[g_vbo_i]; g_i = g_ibo[g_vbo_i]; g_vbo_i ^= 1;
     g_nv = 0; g_ni = 0; g_ngm = 0;
-    g_fog_scene = s; g_fog_dens = fog_density(*s); g_ndraws[0] = g_ndraws[1] = g_ndraws[2] = 0;
+    g_fog_scene = s; g_fog_dens = fog_density(*s);
+    { extern float k3ds_draw_far; g_cull_invw = k3ds_draw_far > 0.0f ? 1.0f / (k3ds_draw_far * 1.05f) : 0.0f; } g_ndraws[0] = g_ndraws[1] = g_ndraws[2] = 0;
     g_sw = float(s->w); g_sh = float(s->h);
     g_bars = 0;
     parse(*s);

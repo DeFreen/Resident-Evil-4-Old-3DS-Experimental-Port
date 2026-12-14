@@ -24,7 +24,7 @@ extern "C" void __real_re4dc_log(const char* fmt, ...);
 // The game runs on the main thread: give it the stack a KOS main thread has room for.
 extern "C" { u32 __stacksize__ = 1024 * 1024; }
 
-extern "C" { uintptr_t re4dc_3ds_mem_top; void k3ds_install_exc(void); void re4dc_log(const char*, ...); int k3ds_far_cull = 1, k3ds_anim_lod = 1; }
+extern "C" { uintptr_t re4dc_3ds_mem_top; void k3ds_install_exc(void); void re4dc_log(const char*, ...); int k3ds_far_cull = 1, k3ds_anim_lod = 1; extern float k3ds_draw_far, k3ds_fog_start; }
 // The game's arena takes all of the heap but a few KiB; the newlib heap (thread stacks, mapped files, the C
 // library) then ran out in the village (heap_free 0 KiB) just before the console froze. Hold this much back.
 static void* g_kos_reserve;
@@ -445,6 +445,16 @@ int main(int, char**) {
         if (SdFile* f = sd_open("/3ds/re4dc-3ds/gpu_off.txt", SD_READ)) { k3ds_gpu_scenery = 0; sd_close(f); }
         re4dc_3ds_printf("GPU scenery %s\n", k3ds_gpu_scenery ? "on" : "off (gpu_off.txt)");
         if (SdFile* f = sd_open("/3ds/re4dc-3ds/nocull.txt", SD_READ)) { k3ds_far_cull = 0; sd_close(f); }
+        // v96: distancia.txt = draw distance in metres (0 = the game's own fog and distance); default 7 m
+        if (SdFile* f = sd_open("/3ds/re4dc-3ds/distancia.txt", SD_READ)) {
+            char b[16] = {};
+            sd_read_at(f, 0, b, sizeof b - 1);
+            sd_close(f);
+            const float m = float(atof(b));
+            k3ds_draw_far = m > 0.0f ? m * 1000.0f : 0.0f;
+            k3ds_fog_start = k3ds_draw_far * 0.43f;
+        }
+        re4dc_3ds_printf("draw distance %.1f m\n", double(k3ds_draw_far / 1000.0f));
         if (SdFile* f = sd_open("/3ds/re4dc-3ds/noanimlod.txt", SD_READ)) { k3ds_anim_lod = 0; sd_close(f); }
         re4dc_3ds_printf("draw distance %s, animation LOD %s\n", k3ds_far_cull ? "on" : "off", k3ds_anim_lod ? "on" : "off");
     }

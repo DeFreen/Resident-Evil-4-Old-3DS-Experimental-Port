@@ -897,10 +897,14 @@ struct Scope {
 };
 }  // namespace b28m
 #endif
+#include "k3ds_far.h"
 #if RE4DC_STATIC_OBJ_SPANS10
 static void submit_spans10_native(const Re4dcModelPart* p,const PreparedSpans10* spans10){
 #else
 extern "C" void re4dc_model_submit(const Re4dcModelPart* p){
+#endif
+#if defined(__arm__)
+    if(k3ds_part_far(p)){re4dc_model_result(0,0,0);return;}
 #endif
 #if RE4DC_NATIVE_FE_CONTINUATION
     // This view belongs to the existing deferred queue; it carries an exact
