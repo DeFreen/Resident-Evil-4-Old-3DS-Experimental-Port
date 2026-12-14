@@ -1024,6 +1024,47 @@ void cModel::partsWorldCalc()
         skelChkAll += !(q->motParts.flags & 2);
     }
 #endif
+#if defined(__arm__)
+    // 3DS (v91) fast path for the common bone: uniform parent scale, no added rotation. One fused concat gives
+    // p->mat; its translation column is the world position (parent->mat applied to the local translation), which
+    // the generic path computes separately with PSMTXMultVec and stores back with TransMatrix.
+    for (; p; p = p->pList) {
+        cCoord* parent = p->pParent;
+        if (p->motParts.flags & 2) {
+            continue;
+        }
+        if ((p->motParts.flags & 0x40000000) || parent->r_scale.x != parent->r_scale.y ||
+            parent->r_scale.y != parent->r_scale.z) {
+            goto generic;
+        }
+        {
+            const MtxPtr a = parent->mat;
+            const MtxPtr b = p->l_mat;
+            const f32 b00 = b[0][0], b01 = b[0][1], b02 = b[0][2], b03 = b[0][3];
+            const f32 b10 = b[1][0], b11 = b[1][1], b12 = b[1][2], b13 = b[1][3];
+            const f32 b20 = b[2][0], b21 = b[2][1], b22 = b[2][2], b23 = b[2][3];
+            MtxPtr o = p->mat;
+            f32 w[3];
+            for (int i = 0; i < 3; ++i) {
+                const f32 a0 = a[i][0], a1 = a[i][1], a2 = a[i][2], a3 = a[i][3];
+                o[i][0] = a0 * b00 + a1 * b10 + a2 * b20;
+                o[i][1] = a0 * b01 + a1 * b11 + a2 * b21;
+                o[i][2] = a0 * b02 + a1 * b12 + a2 * b22;
+                w[i] = a0 * b03 + a1 * b13 + a2 * b23 + a3;
+                o[i][3] = w[i];
+            }
+            p->world.x = w[0];
+            p->world.y = w[1];
+            p->world.z = w[2];
+        }
+        p->r_scale.x = parent->r_scale.x * p->scale.x;
+        p->r_scale.y = parent->r_scale.y * p->scale.y;
+        p->r_scale.z = parent->r_scale.z * p->scale.z;
+    }
+    Motion.Pos_world = pos;
+    return;
+generic:
+#endif
     for (; p; p = p->pList) {
         cCoord* parent = p->pParent;
         MtxPtr m;

@@ -60,7 +60,25 @@ void re4dc_vnorm_check(const Vec* src, const Vec* unit)
 #if !RE4DC_PS_ALIAS
 void PSMTXIdentity(Mtx m) { C_MTXIdentity(m); }
 void PSMTXCopy(const Mtx s, Mtx d) { C_MTXCopy(s, d); }
+#if defined(__arm__)
+// 3DS (v91): every operand read into registers before the first store (so ab may be a or b, no temporary and no
+// copy), no "0 +" terms, three rows unrolled: the hottest function of the 3DS profile.
+void PSMTXConcat(const Mtx a, const Mtx b, Mtx ab) {
+    const f32 b00 = b[0][0], b01 = b[0][1], b02 = b[0][2], b03 = b[0][3];
+    const f32 b10 = b[1][0], b11 = b[1][1], b12 = b[1][2], b13 = b[1][3];
+    const f32 b20 = b[2][0], b21 = b[2][1], b22 = b[2][2], b23 = b[2][3];
+    for (int i = 0; i < 3; ++i) {
+        const f32 a0 = a[i][0], a1 = a[i][1], a2 = a[i][2], a3 = a[i][3];
+        const f32 r0 = a0 * b00 + a1 * b10 + a2 * b20;
+        const f32 r1 = a0 * b01 + a1 * b11 + a2 * b21;
+        const f32 r2 = a0 * b02 + a1 * b12 + a2 * b22;
+        const f32 r3 = a0 * b03 + a1 * b13 + a2 * b23 + a3;
+        ab[i][0] = r0; ab[i][1] = r1; ab[i][2] = r2; ab[i][3] = r3;
+    }
+}
+#else
 void PSMTXConcat(const Mtx a, const Mtx b, Mtx ab) { C_MTXConcat(a, b, ab); }
+#endif
 void PSMTXTranspose(const Mtx s, Mtx d) { C_MTXTranspose(s, d); }
 u32 PSMTXInverse(const Mtx s, Mtx d) { return C_MTXInverse(s, d); }
 void PSMTXRotRad(Mtx m, char axis, f32 rad) { C_MTXRotRad(m, axis, rad); }
